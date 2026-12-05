@@ -1,30 +1,44 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../style/color_style.dart';
 import '../style/text_style.dart';
 import '../widgets/nexa_mark.dart';
-import 'package:provider/provider.dart';
-import '../state/auth_state.dart';
-import 'main_shell.dart';
-import 'login.dart';
 
-/// Splash screen (~5 s), meant to mirror the reference video:
+/// Short brand animation (~0.7 s) mirroring the reference video:
 ///   0%  - 12%  X mark pops in (scale + fade)
 ///   12% - 38%  X mark grows and its color floods the whole screen
 ///   38% - 52%  flood fades away -> background returns, NEXA wordmark appears
 ///   52% - 66%  tagline fades + slides up
 ///   50% - 92%  loading line fills left -> right
-///   94% - 100% whole screen fades out
-/// then navigates to Dashboard / Login.
+///
+/// The app now starts this animation immediately (before storage/plugin setup)
+/// and passes an [initialization] future. The logo stays on screen until that
+/// future finishes, then a very short fade hands over to the first real page.
 class SplashPage extends StatefulWidget {
-  const SplashPage({super.key});
+  const SplashPage({
+    super.key,
+    required this.initialization,
+    required this.onFinished,
+  });
+
+  /// Completes when the data layer, stored session and providers are ready.
+  final Future<void> initialization;
+
+  /// Called after the fade-out finishes, so the parent can swap in the app.
+  final VoidCallback onFinished;
 
   @override
   State<SplashPage> createState() => _SplashPageState();
 }
 
-class _SplashPageState extends State<SplashPage>
-    with SingleTickerProviderStateMixin {
+class _SplashPageState extends State<SplashPage> with TickerProviderStateMixin {
   late final AnimationController _controller;
+  late final AnimationController _exitController;
+  final _watch = Stopwatch()..start();
+
+  void _log(String label) =>
+      debugPrint('[NEXA splash] $label @ ${_watch.elapsedMilliseconds} ms');
 
   late final Animation<double> _markScale; // pop in
   late final Animation<double> _markOpacity;
@@ -35,9 +49,9 @@ class _SplashPageState extends State<SplashPage>
   late final Animation<double> _taglineOpacity;
   late final Animation<Offset> _taglineSlide;
   late final Animation<double> _loading;
-  late final Animation<double> _screenFade;
 
-  static const _duration = Duration(milliseconds: 5000);
+  static const _duration = Duration(milliseconds: 500);
+  static const _exitDuration = Duration(milliseconds: 100);
 
   static const _logoWidth = 210.0;
   static const _logoHeight = _logoWidth * 237 / 774;
@@ -49,6 +63,8 @@ class _SplashPageState extends State<SplashPage>
   void initState() {
     super.initState();
     _controller = AnimationController(vsync: this, duration: _duration);
+    _exitController =
+        AnimationController(vsync: this, duration: _exitDuration);
 
     Animation<double> iv(double a, double b, Curve c) => CurvedAnimation(
           parent: _controller,
@@ -75,28 +91,35 @@ class _SplashPageState extends State<SplashPage>
         .animate(iv(0.52, 0.66, Curves.easeOutCubic));
     _loading = iv(0.50, 0.92, Curves.easeInOut);
 
-    // 5) leave
-    _screenFade = iv(0.94, 1.0, Curves.easeInCubic);
-
     _controller.forward();
+    _log('animation started');
     _controller.addStatusListener((status) {
-      if (status == AnimationStatus.completed) {
-        if (!mounted) return;
-        final loggedIn = context.read<AuthState>().isLoggedIn;
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(
-            builder: (context) =>
-                loggedIn ? const MainShell() : const LoginPage(),
-          ),
-        );
-      }
+      if (status == AnimationStatus.completed) unawaited(_finish());
     });
+  }
+
+  /// Wait for bootstrap, then play the short fade-out and hand over.
+  Future<void> _finish() async {
+    _log('brand animation done, waiting for bootstrap');
+    try {
+      await widget.initialization;
+    } catch (_) {
+      // Nothing to navigate to; keep the (complete) splash on screen.
+      return;
+    }
+    if (!mounted) return;
+    _log('bootstrap ready');
+    await _exitController.forward();
+    if (mounted) {
+      _log('hand-over');
+      widget.onFinished();
+    }
   }
 
   @override
   void dispose() {
     _controller.dispose();
+    _exitController.dispose();
     super.dispose();
   }
 
@@ -109,7 +132,7 @@ class _SplashPageState extends State<SplashPage>
     return Scaffold(
       backgroundColor: AppColor.Background,
       body: AnimatedBuilder(
-        animation: _controller,
+        animation: Listenable.merge([_controller, _exitController]),
         builder: (context, child) {
           final floodDiameter =
               _markSize * 0.6 + (maxDiameter - _markSize * 0.6) * _flood.value;
@@ -117,7 +140,7 @@ class _SplashPageState extends State<SplashPage>
               (_flood.value > 0 ? 1.0 : 0.0);
 
           return Opacity(
-            opacity: 1 - _screenFade.value,
+            opacity: 1 - _exitController.value,
             child: Stack(
               alignment: Alignment.center,
               children: [

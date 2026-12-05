@@ -21,6 +21,7 @@ class NexaNotificationService {
   final _plugin = FlutterLocalNotificationsPlugin();
 
   bool _initialized = false;
+  Future<void>? _initializing;
   void Function(String? payload)? _onSelect;
 
   static const _classChannelId = 'nexa_class_reminders';
@@ -36,50 +37,72 @@ class NexaNotificationService {
   bool get enabled => _settings.notificationsEnabled;
 
   /// Call once at app start (after WidgetsFlutterBinding.ensureInitialized()).
-  Future<void> initialize({void Function(String? payload)? onSelect}) async {
+  /// Safe to call from several places: concurrent callers await one setup.
+  Future<void> initialize({void Function(String? payload)? onSelect}) {
     _onSelect = onSelect ?? _onSelect;
-    if (_initialized || kIsWeb) return;
+    if (_initialized || kIsWeb) return Future.value();
+    return _initializing ??= _doInitialize();
+  }
 
-    tz.initializeTimeZones();
+  Future<void> _doInitialize() async {
     try {
-      final tzInfo = await FlutterTimezone.getLocalTimezone();
-      tz.setLocalLocation(tz.getLocation(tzInfo.identifier));
+      tz.initializeTimeZones();
+      try {
+        final tzInfo = await FlutterTimezone.getLocalTimezone();
+        tz.setLocalLocation(tz.getLocation(tzInfo.identifier));
+      } catch (_) {
+        tz.setLocalLocation(tz.getLocation('Asia/Jakarta'));
+      }
+
+      const android = AndroidInitializationSettings('@mipmap/ic_launcher');
+      // Don't prompt during initialization; [requestPermission] does that.
+      const darwin = DarwinInitializationSettings(
+        requestAlertPermission: false,
+        requestBadgePermission: false,
+        requestSoundPermission: false,
+      );
+      const linux = LinuxInitializationSettings(defaultActionName: 'Open NEXA');
+      const windows = WindowsInitializationSettings(
+        appName: 'NEXA',
+        appUserModelId: 'com.example.mobile.NEXA',
+        guid: '7f3a6d42-9b82-4e01-b7c1-8a90265ed471',
+      );
+
+      await _plugin.initialize(
+        settings: const InitializationSettings(
+          android: android,
+          iOS: darwin,
+          macOS: darwin,
+          linux: linux,
+          windows: windows,
+        ),
+        onDidReceiveNotificationResponse: (response) {
+          _onSelect?.call(response.payload);
+        },
+      );
+
+      if (Platform.isAndroid) {
+        await _createAndroidChannels();
+      }
+
+      _initialized = true;
+    } finally {
+      _initializing = null;
+    }
+  }
+
+  /// Waits for an in-flight setup so callers that arrive early (e.g. the first
+  /// sync) still get their reminders scheduled instead of silently skipping.
+  Future<bool> _ensureInitialized() async {
+    if (_initialized) return true;
+    final pending = _initializing;
+    if (pending == null) return false;
+    try {
+      await pending;
     } catch (_) {
-      tz.setLocalLocation(tz.getLocation('Asia/Jakarta'));
+      return false;
     }
-
-    const android = AndroidInitializationSettings('@mipmap/ic_launcher');
-    // Don't prompt during initialization; [requestPermission] does that.
-    const darwin = DarwinInitializationSettings(
-      requestAlertPermission: false,
-      requestBadgePermission: false,
-      requestSoundPermission: false,
-    );
-    const linux = LinuxInitializationSettings(defaultActionName: 'Open NEXA');
-    const windows = WindowsInitializationSettings(
-      appName: 'NEXA',
-      appUserModelId: 'com.example.mobile.NEXA',
-      guid: '7f3a6d42-9b82-4e01-b7c1-8a90265ed471',
-    );
-
-    await _plugin.initialize(
-      settings: const InitializationSettings(
-        android: android,
-        iOS: darwin,
-        macOS: darwin,
-        linux: linux,
-        windows: windows,
-      ),
-      onDidReceiveNotificationResponse: (response) {
-        _onSelect?.call(response.payload);
-      },
-    );
-
-    if (Platform.isAndroid) {
-      await _createAndroidChannels();
-    }
-
-    _initialized = true;
+    return _initialized;
   }
 
   Future<void> _createAndroidChannels() async {
@@ -161,7 +184,8 @@ class NexaNotificationService {
     List<ClassSchedule> schedules, {
     int minutesBefore = 30,
   }) async {
-    if (!enabled || kIsWeb || !_initialized) return;
+    if (!enabled || kIsWeb) return;
+    if (!await _ensureInitialized()) return;
 
     await _plugin.cancelAllPendingNotifications();
 
@@ -229,7 +253,8 @@ class NexaNotificationService {
 
   /// Show a notification for each newly added feedback note.
   Future<void> notifyNewFeedback(List<FeedbackAlert> alerts) async {
-    if (!enabled || kIsWeb || !_initialized || alerts.isEmpty) return;
+    if (!enabled || kIsWeb || alerts.isEmpty) return;
+    if (!await _ensureInitialized()) return;
 
     for (final a in alerts) {
       final details = NotificationDetails(

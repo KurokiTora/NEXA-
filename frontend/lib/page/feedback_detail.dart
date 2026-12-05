@@ -8,6 +8,7 @@ import '../style/color_style.dart';
 import '../style/text_style.dart';
 import '../widgets/detail_parts.dart';
 import '../widgets/states/empty_state.dart';
+import '../widgets/states/skeletons.dart';
 
 class FeedbackDetailPage extends StatefulWidget {
   const FeedbackDetailPage({super.key, required this.courseId});
@@ -42,6 +43,10 @@ class _FeedbackDetailPageState extends State<FeedbackDetailPage> {
             return StreamBuilder<List<FeedbackNote>>(
               stream: _notes,
               builder: (context, listSnap) {
+                // Loading = first DB event of either stream not delivered yet.
+                final loading =
+                    courseSnap.connectionState == ConnectionState.waiting ||
+                        listSnap.connectionState == ConnectionState.waiting;
                 final notes = listSnap.data ?? const <FeedbackNote>[];
 
                 return SingleChildScrollView(
@@ -56,7 +61,17 @@ class _FeedbackDetailPageState extends State<FeedbackDetailPage> {
                         style: AppTextStyles.subheading.copyWith(fontSize: 16),
                       ),
                       const SizedBox(height: 10),
-                      if (notes.isEmpty)
+                      if (loading)
+                        ...List.generate(
+                          2,
+                          (_) => const FeedbackNoteSkeleton(),
+                        )
+                      else if (course == null)
+                        const EmptyState(
+                          icon: Icons.school_outlined,
+                          message: 'This course is not available yet.',
+                        )
+                      else if (notes.isEmpty)
                         const EmptyState(
                           icon: Icons.chat_bubble_outline,
                           message: 'There is no feedback available for this course yet.',

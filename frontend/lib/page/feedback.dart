@@ -11,13 +11,15 @@ class FeedbackPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final courses = context.watch<List<Course>>();
-    final summary = PerformanceSummary.fromCourses(courses);
+    final courses = context.watch<List<Course>?>();
+    final list = courses ?? const <Course>[];
+    final summary = PerformanceSummary.fromCourses(list);
 
     return CourseListScreen(
       title: 'Feedback',
       subtitle: 'Track your learning progress and achievement',
-      courses: courses,
+      courses: list,
+      isLoading: courses == null,
       cardLabel: 'Currently on average',
       cardValue: summary.label,
       cardValueSize: 24,

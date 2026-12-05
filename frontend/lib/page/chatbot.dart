@@ -9,6 +9,7 @@ import '../core/errors.dart';
 import '../data/models/course.dart';
 import '../data/models/performance_summary.dart';
 import '../data/repositories/nexa_repository.dart';
+import '../widgets/detail_parts.dart';
 import '../widgets/nexa_mark.dart';
 import 'tab_navigation.dart';
 
@@ -313,7 +314,8 @@ class _ChatbotPageState extends State<ChatbotPage> with SingleTickerProviderStat
   // ---------- header ----------
 
   Widget _buildPerformanceCard() {
-    final summary = PerformanceSummary.fromCourses(context.watch<List<Course>>());
+    final courses = context.watch<List<Course>?>();
+    final summary = PerformanceSummary.fromCourses(courses ?? const <Course>[]);
 
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
@@ -335,7 +337,14 @@ class _ChatbotPageState extends State<ChatbotPage> with SingleTickerProviderStat
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(summary.label, style: AppTextStyles.heading.copyWith(fontSize: 22)),
+                if (courses == null)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 2),
+                    child: SkeletonBox(width: 130, height: 22, radius: 6),
+                  )
+                else
+                  Text(summary.label,
+                      style: AppTextStyles.heading.copyWith(fontSize: 22)),
                 Text(
                   'Your Performance',
                   style: AppTextStyles.body.copyWith(fontSize: 10, color: AppColor.Primary),

@@ -10,8 +10,10 @@ import '../state/sync_state.dart';
 import '../style/color_style.dart';
 import '../style/text_style.dart';
 import '../widgets/subject_row.dart';
+import '../widgets/detail_parts.dart';
 import '../widgets/states/empty_state.dart';
 import '../widgets/states/refresh_helper.dart';
+import '../widgets/states/skeletons.dart';
 import '../widgets/states/status_popup.dart';
 import 'attend_detail.dart';
 import 'feedback_detail.dart';
@@ -26,6 +28,11 @@ class DashboardPage extends StatefulWidget {
 }
 
 class _DashboardPageState extends State<DashboardPage> {
+  /// Stays true until the first stale-check/sync finishes. Together with the
+  /// nullable course provider it lets the screen keep the skeleton up instead
+  /// of briefly showing "-" values or the empty state.
+  bool _bootstrapping = true;
+
   @override
   void initState() {
     super.initState();
@@ -35,21 +42,26 @@ class _DashboardPageState extends State<DashboardPage> {
   /// Offline-first: the screen already shows whatever is cached. We only go
   /// to the network when the cache is empty or older than the TTL.
   Future<void> _syncIfStale() async {
-    final notifications = context.read<NexaNotificationService>();
-    final sync = context.read<SyncState>();
-    if (notifications.enabled) {
-      // No-op when the OS permission was already granted/denied.
-      await notifications.requestPermission();
-    }
+    try {
+      final notifications = context.read<NexaNotificationService>();
+      final sync = context.read<SyncState>();
+      if (notifications.enabled) {
+        // No-op when the OS permission was already granted/denied.
+        await notifications.requestPermission();
+      }
 
-    final error = await sync.refreshIfStale();
-    if (error == null || !mounted) return;
+      final error = await sync.refreshIfStale();
+      if (error == null || !mounted) return;
 
-    // Failing while offline with cached data on screen is normal -> stay
-    // quiet. Only speak up if the session expired or there is nothing to show.
-    final hasCache = context.read<List<Course>>().isNotEmpty;
-    if (error is UnauthorizedFailure || !hasCache) {
-      handleSyncFailure(context, error);
+      // Failing while offline with cached data on screen is normal -> stay
+      // quiet. Only speak up if the session expired or there is nothing to show.
+      final hasCache =
+          (context.read<List<Course>?>() ?? const <Course>[]).isNotEmpty;
+      if (error is UnauthorizedFailure || !hasCache) {
+        handleSyncFailure(context, error);
+      }
+    } finally {
+      if (mounted) setState(() => _bootstrapping = false);
     }
   }
 
@@ -91,9 +103,15 @@ class _DashboardPageState extends State<DashboardPage> {
   @override
   Widget build(BuildContext context) {
     final student = context.watch<Student?>();
-    final courses = context.watch<List<Course>>();
+    final loadedCourses = context.watch<List<Course>?>();
+    final courses = loadedCourses ?? const <Course>[];
     final isSyncing = context.select<SyncState, bool>((s) => s.isRefreshing);
     final notificationsOn = context.read<NexaNotificationService>().enabled;
+
+    // The local DB has not emitted yet, or an empty cache is being filled.
+    final studentLoading = student == null && _bootstrapping;
+    final coursesLoading = loadedCourses == null ||
+        (courses.isEmpty && (_bootstrapping || isSyncing));
 
     String sks(int? v) => v == null ? '/-' : '/$v';
     String ip(double? v) => v == null ? '/-' : '/${v.toStringAsFixed(2)}';
@@ -151,43 +169,67 @@ class _DashboardPageState extends State<DashboardPage> {
                         child: Icon(Icons.person, size: 60, color: AppColor.Primary),
                       ),
                       const SizedBox(height: 10),
-                      Text(
-                        student?.name ?? '-',
-                        style: AppTextStyles.heading.copyWith(fontSize: 26),
-                      ),
+                      if (studentLoading)
+                        const SkeletonBox(width: 170, height: 26, radius: 6)
+                      else
+                        Text(
+                          student?.name ?? '-',
+                          style: AppTextStyles.heading.copyWith(fontSize: 26),
+                        ),
                       const SizedBox(height: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
-                        decoration: BoxDecoration(
-                          color: AppColor.Secondary,
-                          borderRadius: BorderRadius.circular(7),
+                      if (studentLoading)
+                        const SkeletonBox(width: 100, height: 26, radius: 7)
+                      else
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: AppColor.Secondary,
+                            borderRadius: BorderRadius.circular(7),
+                          ),
+                          child: Text(
+                            student?.nim ?? '-',
+                            style: AppTextStyles.body.copyWith(fontSize: 14),
+                          ),
                         ),
-                        child: Text(
-                          student?.nim ?? '-',
-                          style: AppTextStyles.body.copyWith(fontSize: 14),
-                        ),
-                      ),
                     ],
                   ),
                 ),
                 const SizedBox(height: 16),
 
                 // AKADEMIK SUMMARY — 4 rounded cards in a 2x2 grid
-                Row(
-                  children: [
-                    Expanded(child: _buildAcademicCard(icon: Icons.menu_book_outlined, value: sks(student?.sksSemester), label1: 'Beban/Lulus', label2: 'SKS Semester')),
-                    const SizedBox(width: 10),
-                    Expanded(child: _buildAcademicCard(icon: Icons.menu_book_outlined, value: sks(student?.sksTotal), label1: 'Beban/Lulus', label2: 'SKS Kumulatif')),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(child: _buildAcademicCard(icon: Icons.workspace_premium_outlined, value: ip(student?.ipSemester), label1: 'Beban/Lulus', label2: 'IP Semester')),
-                    const SizedBox(width: 10),
-                    Expanded(child: _buildAcademicCard(icon: Icons.workspace_premium_outlined, value: ip(student?.ipCumulative), label1: 'Beban/Lulus', label2: 'IP Kumulatif')),
-                  ],
-                ),
+                if (studentLoading) ...[
+                  const Row(
+                    children: [
+                      Expanded(child: AcademicCardSkeleton()),
+                      SizedBox(width: 10),
+                      Expanded(child: AcademicCardSkeleton()),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  const Row(
+                    children: [
+                      Expanded(child: AcademicCardSkeleton()),
+                      SizedBox(width: 10),
+                      Expanded(child: AcademicCardSkeleton()),
+                    ],
+                  ),
+                ] else ...[
+                  Row(
+                    children: [
+                      Expanded(child: _buildAcademicCard(icon: Icons.menu_book_outlined, value: sks(student?.sksSemester), label1: 'Beban/Lulus', label2: 'SKS Semester')),
+                      const SizedBox(width: 10),
+                      Expanded(child: _buildAcademicCard(icon: Icons.menu_book_outlined, value: sks(student?.sksTotal), label1: 'Beban/Lulus', label2: 'SKS Kumulatif')),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(child: _buildAcademicCard(icon: Icons.workspace_premium_outlined, value: ip(student?.ipSemester), label1: 'Beban/Lulus', label2: 'IP Semester')),
+                      const SizedBox(width: 10),
+                      Expanded(child: _buildAcademicCard(icon: Icons.workspace_premium_outlined, value: ip(student?.ipCumulative), label1: 'Beban/Lulus', label2: 'IP Kumulatif')),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 16),
 
                 // PERFORMANCE TITLE
@@ -208,16 +250,13 @@ class _DashboardPageState extends State<DashboardPage> {
                 const SizedBox(height: 6),
 
                 // COURSE LIST (from the local database)
-                if (courses.isEmpty)
-                  isSyncing
-                      ? const Padding(
-                          padding: EdgeInsets.all(32),
-                          child: Center(child: CircularProgressIndicator()),
-                        )
-                      : const EmptyState(
-                          icon: Icons.menu_book_outlined,
-                          message: 'No courses yet.\nPull down to refresh.',
-                        )
+                if (coursesLoading)
+                  ...List.generate(3, (_) => const ActionRowSkeleton())
+                else if (courses.isEmpty)
+                  const EmptyState(
+                    icon: Icons.menu_book_outlined,
+                    message: 'No courses yet.\nPull down to refresh.',
+                  )
                 else
                   ...courses.map(
                     (c) => SubjectActionRow(

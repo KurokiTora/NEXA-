@@ -6,8 +6,10 @@ import '../state/sync_state.dart';
 import '../style/color_style.dart';
 import '../style/text_style.dart';
 import 'course_score_row.dart';
+import 'detail_parts.dart';
 import 'states/empty_state.dart';
 import 'states/refresh_helper.dart';
+import 'states/skeletons.dart';
 
 /// Layout shared by the Grade, Attend and Feedback tabs:
 /// title, blue summary card, optional extra block, "By Subject" heading and
@@ -22,6 +24,7 @@ class CourseListScreen extends StatelessWidget {
     required this.cardValue,
     required this.onCourseTap,
     this.cardValueSize = 32,
+    this.isLoading = false,
     this.extra,
   });
 
@@ -31,12 +34,18 @@ class CourseListScreen extends StatelessWidget {
   final String cardLabel;
   final String cardValue;
   final double cardValueSize;
+
+  /// True while the first local-database snapshot has not arrived yet.
+  final bool isLoading;
   final Widget? extra;
   final void Function(Course course) onCourseTap;
 
   @override
   Widget build(BuildContext context) {
     final isSyncing = context.select<SyncState, bool>((s) => s.isRefreshing);
+    // Show the skeleton for the very first load and while an empty cache is
+    // being filled by a sync, so the empty state never flashes in between.
+    final showSkeleton = isLoading || (courses.isEmpty && isSyncing);
 
     return Scaffold(
       backgroundColor: AppColor.Background,
@@ -57,21 +66,18 @@ class CourseListScreen extends StatelessWidget {
                       .copyWith(fontSize: 13, color: AppColor.Primary),
                 ),
                 const SizedBox(height: 16),
-                _summaryCard(),
+                _summaryCard(showSkeleton),
                 if (extra != null) ...[const SizedBox(height: 16), extra!],
                 const SizedBox(height: 16),
                 _bySubjectHeader(),
                 const SizedBox(height: 8),
-                if (courses.isEmpty)
-                  isSyncing
-                      ? const Padding(
-                          padding: EdgeInsets.all(32),
-                          child: Center(child: CircularProgressIndicator()),
-                        )
-                      : const EmptyState(
-                          icon: Icons.menu_book_outlined,
-                          message: 'No courses yet.\nPull down to refresh.',
-                        )
+                if (showSkeleton)
+                  ...List.generate(3, (_) => const ScoreRowSkeleton())
+                else if (courses.isEmpty)
+                  const EmptyState(
+                    icon: Icons.menu_book_outlined,
+                    message: 'No courses yet.\nPull down to refresh.',
+                  )
                 else
                   ...courses.map(
                     (c) => CourseScoreRow(course: c, onTap: () => onCourseTap(c)),
@@ -84,7 +90,7 @@ class CourseListScreen extends StatelessWidget {
     );
   }
 
-  Widget _summaryCard() {
+  Widget _summaryCard(bool loading) {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
@@ -105,10 +111,21 @@ class CourseListScreen extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(cardLabel, style: AppTextStyles.body.copyWith(fontSize: 12)),
-                Text(
-                  cardValue,
-                  style: AppTextStyles.heading.copyWith(fontSize: cardValueSize),
-                ),
+                if (loading)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: SkeletonBox(
+                      width: 76,
+                      height: cardValueSize,
+                      radius: 6,
+                    ),
+                  )
+                else
+                  Text(
+                    cardValue,
+                    style:
+                        AppTextStyles.heading.copyWith(fontSize: cardValueSize),
+                  ),
                 Text(
                   'Great Progress! Keep it up!',
                   style: AppTextStyles.body

@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
+import 'package:flutter/foundation.dart' show kProfileMode, kReleaseMode;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -15,9 +18,21 @@ import 'data/remote/mock_nexa_api.dart';
 import 'data/remote/nexa_api.dart';
 import 'data/repositories/nexa_repository.dart';
 import 'page/feedback_detail.dart';
+import 'page/login.dart';
+import 'page/main_shell.dart';
 import 'page/splash.dart';
 import 'state/auth_state.dart';
 import 'state/sync_state.dart';
+import 'style/text_style.dart';
+
+/// Startup timings are printed in every build mode (including --release), so
+/// the numbers can be checked on a real device:
+///   I/flutter: [NEXA boot] ...
+final _bootStopwatch = Stopwatch();
+
+void _logBoot(String label) {
+  debugPrint('[NEXA boot] $label @ ${_bootStopwatch.elapsedMilliseconds} ms');
+}
 
 /// Lets a tapped notification open the relevant screen from anywhere.
 final navigatorKey = GlobalKey<NavigatorState>();
@@ -35,108 +50,200 @@ void _openNotification(String? payload) {
   }
 }
 
-Future<void> main() async {
+void main() {
+  _bootStopwatch.start();
   WidgetsFlutterBinding.ensureInitialized();
-
-  // Composition root: build the data layer once and share it app-wide.
-  //   settings -> shared_preferences   (non-sensitive flags)
-  //   tokens   -> flutter_secure_storage (secrets)
-  //   database -> Drift / SQLite        (cached backend data)
-  final settings = await SettingsStorage.create();
-  final tokens = SecureTokenStorage();
-  final database = AppDatabase();
-
-  final NexaApi api = AppConfig.useMockApi
-      ? MockNexaApi(simulateOffline: AppConfig.mockSimulateOffline)
-      : HttpNexaApi(
-          baseUrls: AppConfig.baseUrls,
-          preferredBaseUrl: AppConfig.normalizeBaseUrl(settings.serverBaseUrl),
-          timeout: AppConfig.requestTimeout,
-          probeTimeout: AppConfig.probeTimeout,
-          chatTimeout: AppConfig.chatTimeout,
-        );
-
-  final repository = NexaRepository(
-    api: api,
-    local: NexaLocalDataSource(database),
-    tokens: tokens,
+  _logBoot(
+    'engine binding ready (${kReleaseMode ? 'release' : kProfileMode ? 'profile' : 'debug'})',
   );
-
-  final notifications = NexaNotificationService(settings: settings);
-  try {
-    await notifications.initialize(onSelect: _openNotification);
-  } catch (_) {
-    // Notifications are optional; never block the app on plugin setup.
-  }
-
-  final auth = AuthState(
-    api: api,
-    tokens: tokens,
-    settings: settings,
-    repository: repository,
-  );
-  await auth.restore(); // decides Login vs Dashboard before the first frame
-
-  // Ask for the OS permission once a user is signed in, then (re)register
-  // reminders for the schedules already cached on the device.
-  if (auth.isLoggedIn && notifications.enabled) {
-    try {
-      await notifications.requestPermission();
-      await notifications.syncClassReminders(await repository.schedules());
-    } catch (_) {
-      // Permission denied or scheduling unsupported -> keep using the app.
-    }
-  }
-
-  final sync = SyncState(repository, notifications: notifications);
-
-  runApp(
-    MultiProvider(
-      providers: [
-        Provider<NexaRepository>.value(value: repository),
-        Provider<NexaNotificationService>.value(value: notifications),
-        ChangeNotifierProvider<AuthState>.value(value: auth),
-        ChangeNotifierProvider<SyncState>.value(value: sync),
-        // Live views of the local database: every screen that watches these
-        // rebuilds by itself the moment a sync writes new data.
-        StreamProvider<Student?>(
-          create: (_) => repository.watchStudent(),
-          initialData: null,
-        ),
-        StreamProvider<List<Course>>(
-          create: (_) => repository.watchCourses(),
-          initialData: const [],
-        ),
-      ],
-      child: const MyApp(),
-    ),
-  );
+  // Draw the branded splash right away; storage/plugins/session restore run
+  // behind it instead of holding up the first Flutter frame.
+  runApp(const NexaBootstrap());
 }
 
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+/// Everything the screens need, created once while the splash is visible.
+class _AppServices {
+  const _AppServices({
+    required this.repository,
+    required this.notifications,
+    required this.auth,
+    required this.sync,
+  });
+
+  final NexaRepository repository;
+  final NexaNotificationService notifications;
+  final AuthState auth;
+  final SyncState sync;
+}
+
+class NexaBootstrap extends StatefulWidget {
+  const NexaBootstrap({super.key});
+
+  @override
+  State<NexaBootstrap> createState() => _NexaBootstrapState();
+}
+
+class _NexaBootstrapState extends State<NexaBootstrap> {
+  late final Future<_AppServices> _initialization = _initialize();
+
+  _AppServices? _services;
+  bool _splashFinished = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _logBoot('first frame rendered');
+    });
+    _initialization.then(
+      (services) {
+        if (!mounted) return;
+        setState(() => _services = services);
+      },
+      onError: (Object error) {
+        // Keep the splash up; the next launch can try again.
+        debugPrint('NEXA bootstrap failed: $error');
+      },
+    );
+  }
+
+  Future<_AppServices> _initialize() async {
+    //   settings -> shared_preferences   (non-sensitive flags)
+    //   tokens   -> flutter_secure_storage (secrets)
+    //   database -> Drift / SQLite        (cached backend data)
+    final tokens = SecureTokenStorage();
+    // Start the secure-storage read immediately; it runs in parallel with
+    // shared_preferences instead of after it.
+    final sessionProbe = tokens.hasSession().then<bool>(
+      (value) => value,
+      onError: (Object _) => false,
+    );
+    _logBoot('session probe started');
+
+    final settings = await SettingsStorage.create();
+    _logBoot('settings ready');
+
+    final database = AppDatabase();
+
+    final NexaApi api = AppConfig.useMockApi
+        ? MockNexaApi(simulateOffline: AppConfig.mockSimulateOffline)
+        : HttpNexaApi(
+            baseUrls: AppConfig.baseUrls,
+            preferredBaseUrl:
+                AppConfig.normalizeBaseUrl(settings.serverBaseUrl),
+            timeout: AppConfig.requestTimeout,
+            probeTimeout: AppConfig.probeTimeout,
+            chatTimeout: AppConfig.chatTimeout,
+          );
+
+    final repository = NexaRepository(
+      api: api,
+      local: NexaLocalDataSource(database),
+      tokens: tokens,
+    );
+    _logBoot('database + api + repository ready');
+
+    final notifications = NexaNotificationService(settings: settings);
+    // Notification setup (timezone + channels) is slow and not needed for the
+    // first frame. Start it in the background; callers wait for the same
+    // future when they actually need it.
+    unawaited(
+      notifications
+          .initialize(onSelect: _openNotification)
+          .catchError((Object _) {}),
+    );
+    _logBoot('notification setup started (background)');
+
+    final hasSession = await sessionProbe;
+    _logBoot('session probe ready');
+
+    final auth = AuthState(
+      api: api,
+      tokens: tokens,
+      settings: settings,
+      repository: repository,
+    );
+    try {
+      await auth.restore(hasSession: hasSession); // Login vs Dashboard
+    } catch (_) {
+      // Unreadable storage -> treat the user as logged out.
+    }
+    _logBoot(
+      'auth restore done (${auth.isLoggedIn ? 'logged in' : 'logged out'})',
+    );
+
+    final sync = SyncState(repository, notifications: notifications);
+    _logBoot('bootstrap complete');
+    return _AppServices(
+      repository: repository,
+      notifications: notifications,
+      auth: auth,
+      sync: sync,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      navigatorKey: navigatorKey,
-      debugShowCheckedModeBanner: false,
-      title: 'NEXA',
-      theme: ThemeData(
-        useMaterial3: true,
-        // A calm fade-through instead of the default zoom keeps pushes to
-        // detail pages from feeling heavy/janky on older devices.
-        pageTransitionsTheme: const PageTransitionsTheme(
-          builders: {
-            TargetPlatform.android: FadeForwardsPageTransitionsBuilder(),
-            TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
-            TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
-            TargetPlatform.windows: FadeForwardsPageTransitionsBuilder(),
-            TargetPlatform.linux: FadeForwardsPageTransitionsBuilder(),
+    final services = _services;
+    if (services == null || !_splashFinished) {
+      return MaterialApp(
+        debugShowCheckedModeBanner: false,
+        title: 'NEXA',
+        theme: _buildTheme(),
+        home: SplashPage(
+          initialization: _initialization,
+          onFinished: () {
+            if (mounted) setState(() => _splashFinished = true);
           },
         ),
+      );
+    }
+
+    return MultiProvider(
+      providers: [
+        Provider<NexaRepository>.value(value: services.repository),
+        Provider<NexaNotificationService>.value(value: services.notifications),
+        ChangeNotifierProvider<AuthState>.value(value: services.auth),
+        ChangeNotifierProvider<SyncState>.value(value: services.sync),
+        // Live views of the local database: every screen that watches these
+        // rebuilds by itself the moment a sync writes new data.
+        StreamProvider<Student?>(
+          create: (_) => services.repository.watchStudent(),
+          initialData: null,
+        ),
+        // Null until the local database sends its first snapshot: screens can
+        // tell "still loading" apart from "loaded but empty" and show a
+        // skeleton instead of flashing the empty state.
+        StreamProvider<List<Course>?>(
+          create: (_) => services.repository.watchCourses(),
+          initialData: null,
+        ),
+      ],
+      child: MaterialApp(
+        navigatorKey: navigatorKey,
+        debugShowCheckedModeBanner: false,
+        title: 'NEXA',
+        theme: _buildTheme(),
+        home: services.auth.isLoggedIn ? const MainShell() : const LoginPage(),
       ),
-      home: const SplashPage(),
     );
   }
+}
+
+ThemeData _buildTheme() {
+  return ThemeData(
+    useMaterial3: true,
+    fontFamily: AppTextStyles.fontFamily,
+    // A calm fade-through instead of the default zoom keeps pushes to
+    // detail pages from feeling heavy/janky on older devices.
+    pageTransitionsTheme: const PageTransitionsTheme(
+      builders: {
+        TargetPlatform.android: FadeForwardsPageTransitionsBuilder(),
+        TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+        TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
+        TargetPlatform.windows: FadeForwardsPageTransitionsBuilder(),
+        TargetPlatform.linux: FadeForwardsPageTransitionsBuilder(),
+      },
+    ),
+  );
 }
