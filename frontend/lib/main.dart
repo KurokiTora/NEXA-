@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 
 import 'core/app_config.dart';
 import 'core/services/nexa_notification_service.dart';
+import 'core/services/realtime_sync_service.dart';
 import 'core/storage/secure_token_storage.dart';
 import 'core/storage/settings_storage.dart';
 import 'data/local/app_database.dart';
@@ -68,12 +69,14 @@ class _AppServices {
     required this.notifications,
     required this.auth,
     required this.sync,
+    required this.realtime,
   });
 
   final NexaRepository repository;
   final NexaNotificationService notifications;
   final AuthState auth;
   final SyncState sync;
+  final RealtimeSyncService realtime;
 }
 
 class NexaBootstrap extends StatefulWidget {
@@ -173,12 +176,17 @@ class _NexaBootstrapState extends State<NexaBootstrap> {
     );
 
     final sync = SyncState(repository, notifications: notifications);
+    final realtime = RealtimeSyncService(
+      sync: sync,
+      baseUrl: () => api is HttpNexaApi ? api.currentBaseUrl : null,
+    );
     _logBoot('bootstrap complete');
     return _AppServices(
       repository: repository,
       notifications: notifications,
       auth: auth,
       sync: sync,
+      realtime: realtime,
     );
   }
 
@@ -203,6 +211,7 @@ class _NexaBootstrapState extends State<NexaBootstrap> {
       providers: [
         Provider<NexaRepository>.value(value: services.repository),
         Provider<NexaNotificationService>.value(value: services.notifications),
+        Provider<RealtimeSyncService>.value(value: services.realtime),
         ChangeNotifierProvider<AuthState>.value(value: services.auth),
         ChangeNotifierProvider<SyncState>.value(value: services.sync),
         // Live views of the local database: every screen that watches these

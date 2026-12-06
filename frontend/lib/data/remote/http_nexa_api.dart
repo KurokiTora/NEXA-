@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
@@ -71,6 +70,10 @@ class HttpNexaApi implements NexaApi {
   bool _baseConfirmed = false;
 
   static const _jsonHeaders = {'Content-Type': 'application/json'};
+
+  /// Server the client is currently using. Used by the realtime listener to
+  /// open the matching WebSocket connection.
+  String get currentBaseUrl => _currentBaseUrl;
 
   /// Point the client at [baseUrl] without restarting the app, and remember
   /// it as the first candidate. Pass null to go back to the defaults.
@@ -240,9 +243,10 @@ class HttpNexaApi implements NexaApi {
         return res;
       } on TimeoutException {
         lastError = const NetworkFailure('Request timed out');
-      } on SocketException {
-        lastError = const NetworkFailure();
       } on http.ClientException {
+        lastError = const NetworkFailure();
+      } catch (_) {
+        // SocketException on native and transport errors on web.
         lastError = const NetworkFailure();
       }
     }

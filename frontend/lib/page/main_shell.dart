@@ -1,5 +1,10 @@
-import 'package:flutter/material.dart';
+import 'dart:async';
 
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../core/services/realtime_sync_service.dart';
+import '../state/sync_state.dart';
 import 'attend.dart';
 import 'bottom_navidation.dart';
 import 'chatbot.dart';
@@ -23,7 +28,7 @@ class MainShell extends StatefulWidget {
   State<MainShell> createState() => _MainShellState();
 }
 
-class _MainShellState extends State<MainShell> {
+class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   static const _pages = <Widget>[
     DashboardPage(),
     GradePage(),
@@ -33,6 +38,39 @@ class _MainShellState extends State<MainShell> {
   ];
 
   late int _index = widget.initialIndex;
+  late final RealtimeSyncService _realtime;
+  Timer? _autoRefreshTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    // Instant updates: the backend WebSocket tells us when another client
+    // (desktop/web) changed data, then we refresh the local cache.
+    _realtime = context.read<RealtimeSyncService>();
+    _realtime.start();
+    // Fallback in case the socket is blocked by the network.
+    _autoRefreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (!mounted) return;
+      context.read<SyncState>().refresh();
+    });
+  }
+
+  @override
+  void dispose() {
+    _autoRefreshTimer?.cancel();
+    _realtime.stop();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      _realtime.ensureConnected();
+      context.read<SyncState>().refresh();
+    }
+  }
 
   void _selectTab(int index) {
     if (index == _index) return;

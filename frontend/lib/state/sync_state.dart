@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../core/errors.dart';
@@ -15,6 +17,7 @@ class SyncState extends ChangeNotifier {
   final NexaNotificationService? _notifications;
 
   bool _isRefreshing = false;
+  bool _refreshQueued = false;
   NexaException? _lastError;
 
   bool get isRefreshing => _isRefreshing;
@@ -23,7 +26,12 @@ class SyncState extends ChangeNotifier {
   /// Pull fresh data from the backend into the local database.
   /// Returns the failure (also kept in [lastError]) or null on success.
   Future<NexaException?> refresh() async {
-    if (_isRefreshing) return null;
+    if (_isRefreshing) {
+      // A realtime event arrived mid-refresh; run once more afterwards so the
+      // change is not lost.
+      _refreshQueued = true;
+      return null;
+    }
     _isRefreshing = true;
     _lastError = null;
     notifyListeners();
@@ -58,6 +66,10 @@ class SyncState extends ChangeNotifier {
     } finally {
       _isRefreshing = false;
       notifyListeners();
+      if (_refreshQueued) {
+        _refreshQueued = false;
+        unawaited(refresh());
+      }
     }
   }
 

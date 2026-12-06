@@ -1,6 +1,7 @@
 # NEXA Backend (Express + Sequelize + XAMPP MySQL)
 
-REST API for the Flutter app in `../frontend`.
+REST API for the Flutter app in `../frontend` and the React desktop app in
+`../desktop`.
 
 ## 1. Prerequisites
 
@@ -33,10 +34,15 @@ npm run seed
 It creates 7 demo courses, classes, enrollments, assessments, scores,
 attendance and feedback for the existing demo student.
 
-Demo login for the mobile app:
+Demo logins:
 
 ```
+Mobile (mahasiswa)
 NIM: 253100000000
+Password: password123
+
+Desktop (dosen)
+Email: dosen@nexa.test
 Password: password123
 ```
 
@@ -56,7 +62,9 @@ curl -X POST http://localhost:3000/auth/login \
   -d '{"nim":"253100000000","password":"password123"}'
 ```
 
-## 4. Endpoints used by Flutter
+## 4. Endpoints
+
+Endpoints used by Flutter:
 
 | Method | Path | Auth |
 | --- | --- | --- |
@@ -68,6 +76,27 @@ curl -X POST http://localhost:3000/auth/login \
 | GET | `/health` | no |
 
 The response shape matches `frontend/lib/data/remote/http_nexa_api.dart`.
+
+Endpoints used by the desktop app (role `lecturer`/`admin`):
+
+| Method | Path |
+| --- | --- |
+| GET | `/lecturer/dashboard` |
+| GET | `/lecturer/classes` |
+| GET | `/lecturer/classes/:id` |
+| GET | `/lecturer/classes/:classId/students/:studentId` |
+| GET | `/lecturer/feedback` |
+| PATCH | `/lecturer/api/students/:id` |
+| PATCH | `/lecturer/api/course-results/:id` |
+| PATCH | `/lecturer/api/assessments/:assessmentId/enrollments/:enrollmentId` |
+
+All lecturer endpoints require a Bearer token from a lecturer account.
+
+### Realtime
+
+`GET /ws` (WebSocket) sends `{"type":"data-changed","scope":"...","at":...}`
+after a lecturer saves a name, grade, score, or feedback. Mobile clients listen
+and refresh immediately instead of waiting for the next poll.
 
 ### Chatbot (NEXA AI)
 

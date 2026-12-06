@@ -1,32 +1,87 @@
-# React + TypeScript + Vite
+# NEXA
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Monorepo untuk aplikasi NEXA (mahasiswa) dengan satu backend dan satu database yang dipakai bersama.
 
-Currently, two official plugins are available:
+## Struktur folder
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- `backend/` — REST API (Node.js + Express + MySQL/Sequelize). Sumber data utama.
+- `frontend/` — Aplikasi Flutter untuk mahasiswa (mobile & web).
+- `desktop/` — Aplikasi React + Vite untuk dosen (dashboard, kelas, feedback, edit nilai).
 
-## React Compiler
+Semua client memakai **backend dan database yang sama**, jadi perubahan data di desktop akan terlihat di mobile setelah refresh/sync.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Menjalankan backend
 
-## Expanding the Oxlint configuration
+1. Siapkan MySQL (mis. XAMPP) dan buat database sesuai `backend/.env` (`DB_NAME`, default: `lecturer_assistant`).
+2. Atur konfigurasi di `backend/.env` bila perlu.
 
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```bash
+cd backend
+npm install
+npm run dev
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+Backend berjalan di `http://0.0.0.0:3000` (bisa diakses dari device lain di jaringan yang sama).
+
+## Desktop web untuk dosen (React)
+
+```bash
+cd desktop
+npm install
+npm run dev
+```
+
+Buka `http://localhost:5173`.
+
+- Login dengan akun dosen dari data seed: `dosen@nexa.test` / `password123`.
+- Halaman **Dashboard** menampilkan statistik kelas dan mahasiswa.
+- Halaman **Classes** → pilih kelas → pilih mahasiswa untuk mengubah nama, nilai
+  akhir, skor assessment, dan feedback.
+- Halaman **Feedback** menampilkan semua feedback yang tersimpan di database.
+
+API default mengarah ke `http://localhost:3000`. Untuk server lain:
+
+```bash
+VITE_API_BASE_URL=http://192.168.1.10:3000 npm run dev
+```
+
+Perubahan dari desktop langsung tersimpan ke MySQL yang sama dan akan tampil di
+aplikasi mobile setelah sinkronisasi.
+
+## Menjalankan frontend (Flutter)
+
+```bash
+cd frontend
+flutter pub get
+```
+
+### Mobile (Android/iOS)
+
+```bash
+flutter run
+```
+
+Di HP fisik, buka menu **Server** di halaman login lalu isi alamat backend (contoh: `192.168.1.10:3000`) agar HP mengarah ke server yang sama.
+
+### Flutter web (tampilan mahasiswa)
+
+```bash
+flutter run -d chrome
+```
+
+Ini hanya tampilan mahasiswa (read-only). Untuk mengubah data, gunakan aplikasi
+React di folder `desktop/`.
+
+Secara default Flutter web memakai `http://localhost:3000`. Untuk menunjuk
+server lain:
+
+```bash
+flutter run -d chrome --dart-define=NEXA_API_BASE_URL=http://192.168.1.10:3000
+```
+
+## Catatan sinkronisasi
+
+- Sumber kebenaran data ada di **MySQL** yang diakses lewat **backend**.
+- Aplikasi menyimpan cache lokal (offline-first) lalu menyegarkan data dari backend.
+- Perubahan dari desktop langsung dikirim ke mobile lewat WebSocket (`ws://<server>:3000/ws`), jadi data muncul tanpa reload.
+- Ada fallback refresh berkala (30 detik) dan refresh saat aplikasi dibuka kembali kalau WebSocket terblokir jaringan.
