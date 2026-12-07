@@ -5,7 +5,7 @@ import '../style/color_style.dart';
 import '../style/text_style.dart';
 import '../widgets/nexa_mark.dart';
 
-/// Short brand animation (~0.7 s) mirroring the reference video:
+/// Short brand animation (~0.45 s) mirroring the reference video:
 ///   0%  - 12%  X mark pops in (scale + fade)
 ///   12% - 38%  X mark grows and its color floods the whole screen
 ///   38% - 52%  flood fades away -> background returns, NEXA wordmark appears
@@ -50,8 +50,8 @@ class _SplashPageState extends State<SplashPage> with TickerProviderStateMixin {
   late final Animation<Offset> _taglineSlide;
   late final Animation<double> _loading;
 
-  static const _duration = Duration(milliseconds: 500);
-  static const _exitDuration = Duration(milliseconds: 100);
+  static const _duration = Duration(milliseconds: 350);
+  static const _exitDuration = Duration(milliseconds: 80);
 
   static const _logoWidth = 210.0;
   static const _logoHeight = _logoWidth * 237 / 774;
