@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Search, MessageSquare, ArrowRight } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { api, type FeedbackItem } from "../lib/api";
+import { useDataRevision } from "../hooks/useDataRevision";
 
 function formatDate(value: string | null) {
   if (!value) return "-";
@@ -33,6 +34,7 @@ export default function StudentFeedbackPage() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const navigate = useNavigate();
+  const revision = useDataRevision();
 
   useEffect(() => {
     api
@@ -42,11 +44,11 @@ export default function StudentFeedbackPage() {
         setError(
           requestError instanceof Error
             ? requestError.message
-            : "Gagal memuat feedback."
+            : "Failed to load feedback."
         )
       )
       .finally(() => setLoading(false));
-  }, []);
+  }, [revision]);
 
   const filteredFeedback = useMemo(() => {
     const needle = search.toLowerCase();
@@ -134,7 +136,7 @@ export default function StudentFeedbackPage() {
         </div>
 
         {error && <p className="login-error">{error}</p>}
-        {loading && <p>Memuat feedback...</p>}
+        {loading && <p>Loading feedback...</p>}
 
         <div className="feedback-list">
           {filteredFeedback.map((item) => {

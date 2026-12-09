@@ -50,6 +50,12 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     _realtime = context.read<RealtimeSyncService>();
     _realtime.start();
     // Fallback in case the socket is blocked by the network.
+    _startAutoRefresh();
+    unawaited(context.read<SyncState>().syncBackgroundRegistration());
+  }
+
+  void _startAutoRefresh() {
+    _autoRefreshTimer?.cancel();
     _autoRefreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (!mounted) return;
       context.read<SyncState>().refresh();
@@ -66,9 +72,23 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && mounted) {
-      _realtime.ensureConnected();
+    if (!mounted) return;
+    if (state == AppLifecycleState.resumed) {
+      // The OS may have killed the socket while we were in the background.
+      _realtime.start();
+      _startAutoRefresh();
       context.read<SyncState>().refresh();
+      return;
+    }
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      // Ensure Android background service has the latest tokens & seen
+      // signatures before stopping the foreground socket.
+      unawaited(context.read<SyncState>().syncBackgroundRegistration());
+      // Release the socket and the timers; they are restarted on resume.
+      _realtime.stop();
+      _autoRefreshTimer?.cancel();
+      _autoRefreshTimer = null;
     }
   }
 

@@ -145,6 +145,21 @@
   width: 100%;
 }
 
+.academic-detail-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.academic-detail-column {
+  min-width: 0;
+}
+
+.academic-detail-column .academic-section-heading {
+  margin-bottom: 16px;
+}
+
 .academic-card {
   width: 100%;
   background: #ffffff;
@@ -165,18 +180,28 @@
   gap: 16px;
 }
 
+.academic-card-main {
+  min-width: 0;
+}
+
+.academic-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .academic-card-info h3,
 .academic-card-content h3 {
   color: #24334d;
   font-size: 16px;
   font-weight: 600;
-  margin: 0 0 7px;
+  margin: 0;
 }
 
 .academic-card-subtitle {
   color: #8791a4;
   font-size: 13px;
-  margin: 0;
+  margin: 7px 0 0;
 }
 
 .academic-card-footer {
@@ -208,21 +233,38 @@
 
 .academic-status {
   display: inline-block;
-  margin-top: 10px;
   padding: 5px 10px;
   border-radius: 5px;
   font-size: 11px;
   font-weight: 600;
+  white-space: nowrap;
 }
 
-.academic-status.completed {
+.academic-status.completed,
+.academic-status.success {
   background: #e7f7ef;
   color: #239765;
 }
 
-.academic-status.not-completed {
+.academic-status.warning {
+  background: #fff7e6;
+  color: #b7791f;
+}
+
+.academic-status.info {
+  background: #e8f1ff;
+  color: #1d5bbf;
+}
+
+.academic-status.not-completed,
+.academic-status.danger {
   background: #fff0ed;
   color: #cf4141;
+}
+
+.academic-status.neutral {
+  background: #f1f4f9;
+  color: #64748b;
 }
 
 .academic-card-grade {
@@ -249,6 +291,10 @@
   margin-bottom: 16px;
 }
 
+.academic-section-spaced {
+  margin-top: 28px;
+}
+
 .academic-section-heading h2 {
   color: #24334d;
   font-size: 18px;
@@ -262,7 +308,7 @@
 
 .academic-summary-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: 16px;
   margin-bottom: 30px;
 }
@@ -292,12 +338,22 @@
     padding: 16px;
   }
 
+  .academic-detail-columns {
+    grid-template-columns: 1fr;
+  }
+
   .academic-summary-grid {
     grid-template-columns: 1fr;
   }
 
   .academic-card {
     padding: 16px;
+  }
+
+  .academic-card-title-row {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 8px;
   }
 }
 

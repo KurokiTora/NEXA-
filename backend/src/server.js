@@ -19,6 +19,11 @@ const GROQ_API_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const GROQ_MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-20b';
 const GROQ_TIMEOUT_MS = 30000;
 
+/// Bumped by every write. Clients can poll `GET /meta/version` as a cheap
+/// fallback when the WebSocket is blocked by the network (campus Wi-Fi, NAT,
+/// firewall, ...) so mobile still updates without a manual reload.
+let dataVersion = 0;
+
 /// Assigned once the HTTP server (and its WebSocket server) is up. Write
 /// endpoints call this so connected clients can refresh immediately.
 let broadcastDataChanged = () => {};
@@ -578,52 +583,63 @@ app.get(
 
         const courses = await Promise.all(
             enrollments.map(async (enrollment) => {
-                const [assessments, attendanceRows, resultRows] = await Promise.all([
-                    sequelize.query(
-                        `SELECT a.id, a.title, a.type, a.max_score, a.due_at,
-                                sc.score, sc.feedback, sub.submitted_at
-                         FROM assessments a
-                         LEFT JOIN assessment_scores sc
-                           ON sc.assessment_id = a.id
-                          AND sc.enrollment_id = :enrollmentId
-                         LEFT JOIN assignments asg ON asg.assessment_id = a.id
-                         LEFT JOIN submissions sub
-                           ON sub.assignment_id = asg.id
-                          AND sub.enrollment_id = :enrollmentId
-                         WHERE a.class_id = :classId
-                         ORDER BY a.due_at IS NULL, a.due_at, a.id`,
-                        {
-                            replacements: {
-                                enrollmentId: enrollment.enrollment_id,
-                                classId: enrollment.class_id
-                            },
-                            type: QueryTypes.SELECT
-                        }
-                    ),
-                    sequelize.query(
-                        `SELECT ar.status, sess.session_date
-                         FROM attendance_records ar
-                         JOIN attendance_sessions sess
-                           ON sess.id = ar.attendance_session_id
-                         WHERE ar.enrollment_id = :enrollmentId
-                         ORDER BY sess.session_date, sess.id`,
-                        {
-                            replacements: { enrollmentId: enrollment.enrollment_id },
-                            type: QueryTypes.SELECT
-                        }
-                    ),
-                    sequelize.query(
-                        `SELECT final_score, grade_point
-                         FROM course_results
-                         WHERE enrollment_id = :enrollmentId
-                         ORDER BY id DESC
-                         LIMIT 1`,
-                        {
-                            replacements: { enrollmentId: enrollment.enrollment_id },
-                            type: QueryTypes.SELECT
-                        }
-                    )
-                ]);
+                const [assessments, attendanceRows, resultRows, notificationRows] =
+                    await Promise.all([
+                        sequelize.query(
+                            `SELECT a.id, a.title, a.type, a.max_score, a.due_at,
+                                    sc.score, sc.feedback, sub.submitted_at
+                             FROM assessments a
+                             LEFT JOIN assessment_scores sc
+                               ON sc.assessment_id = a.id
+                              AND sc.enrollment_id = :enrollmentId
+                             LEFT JOIN assignments asg ON asg.assessment_id = a.id
+                             LEFT JOIN submissions sub
+                               ON sub.assignment_id = asg.id
+                              AND sub.enrollment_id = :enrollmentId
+                             WHERE a.class_id = :classId
+                             ORDER BY a.due_at IS NULL, a.due_at, a.id`,
+                            {
+                                replacements: {
+                                    enrollmentId: enrollment.enrollment_id,
+                                    classId: enrollment.class_id
+                                },
+                                type: QueryTypes.SELECT
+                            }
+                        ),
+                        sequelize.query(
+                            `SELECT ar.status, sess.session_date
+                             FROM attendance_records ar
+                             JOIN attendance_sessions sess
+                               ON sess.id = ar.attendance_session_id
+                             WHERE ar.enrollment_id = :enrollmentId
+                             ORDER BY sess.session_date, sess.id`,
+                            {
+                                replacements: { enrollmentId: enrollment.enrollment_id },
+                                type: QueryTypes.SELECT
+                            }
+                        ),
+                        sequelize.query(
+                            `SELECT final_score, grade_point
+                             FROM course_results
+                             WHERE enrollment_id = :enrollmentId
+                             ORDER BY id DESC
+                             LIMIT 1`,
+                            {
+                                replacements: { enrollmentId: enrollment.enrollment_id },
+                                type: QueryTypes.SELECT
+                            }
+                        ),
+                        sequelize.query(
+                            `SELECT title, body
+                             FROM student_notifications
+                             WHERE enrollment_id = :enrollmentId
+                             ORDER BY id DESC`,
+                            {
+                                replacements: { enrollmentId: enrollment.enrollment_id },
+                                type: QueryTypes.SELECT
+                            }
+                        )
+                    ]);
 
                 const mappedAssessments = assessments.map((assessment) => {
                     const maxScore = asNumber(assessment.max_score, 100) || 100;
@@ -730,12 +746,18 @@ app.get(
                         score
                     })),
                     attendance: mappedAttendance,
-                    feedback: mappedAssessments
-                        .filter((assessment) => assessment.feedback)
-                        .map((assessment) => ({
-                            title: `Feedback ${assessment.title}`,
-                            body: assessment.feedback
+                    feedback: [
+                        ...notificationRows.map((item) => ({
+                            title: item.title,
+                            body: item.body
                         })),
+                        ...mappedAssessments
+                            .filter((assessment) => assessment.feedback)
+                            .map((assessment) => ({
+                                title: `Feedback ${assessment.title}`,
+                                body: assessment.feedback
+                            }))
+                    ],
                     // The current schema has no weekly timetable/room table.
                     // Keep the contract stable so reminders simply skip these.
                     schedule: []
@@ -871,6 +893,556 @@ app.patch(
     })
 );
 
+const DEFAULT_GRADING_WEIGHTS = {
+    tugas: 30,
+    uts: 20,
+    uas: 20,
+    kehadiran: 30
+};
+
+const ATTENDANCE_LABELS = {
+    present: 'Hadir',
+    late: 'Terlambat',
+    excused: 'Izin',
+    absent: 'Alpha'
+};
+
+const createStudentNotification = async (enrollmentId, rawTitle, rawBody) => {
+    const title = String(rawTitle ?? '').trim().slice(0, 150);
+    let body = String(rawBody ?? '').trim();
+    if (!title || !body) return;
+
+    const existing = await sequelize.query(
+        `SELECT id FROM student_notifications
+         WHERE enrollment_id = :enrollmentId
+           AND title = :title
+           AND body = :body
+         LIMIT 1`,
+        {
+            replacements: { enrollmentId, title, body },
+            type: QueryTypes.SELECT
+        }
+    );
+
+    if (existing[0]) {
+        const now = new Date();
+        const stamp = now.toLocaleTimeString('id-ID', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit'
+        });
+        body = `${body} (${stamp})`;
+    }
+
+    await sequelize.query(
+        `INSERT INTO student_notifications (enrollment_id, title, body, created_at)
+         VALUES (:enrollmentId, :title, :body, NOW())`,
+        {
+            replacements: { enrollmentId, title, body },
+            type: QueryTypes.INSERT
+        }
+    );
+};
+
+const ensureGradingConfigForClass = async (classId, transaction) => {
+    const existing = await sequelize.query(
+        `SELECT id FROM grading_configurations
+         WHERE class_id = :classId
+         ORDER BY version DESC, id DESC
+         LIMIT 1`,
+        {
+            replacements: { classId },
+            type: QueryTypes.SELECT,
+            transaction
+        }
+    );
+    if (existing[0]) return existing[0].id;
+
+    const classRows = await sequelize.query(
+        `SELECT lecturer_id FROM classes WHERE id = :classId LIMIT 1`,
+        {
+            replacements: { classId },
+            type: QueryTypes.SELECT,
+            transaction
+        }
+    );
+    const lecturerId = classRows[0]?.lecturer_id;
+    if (!lecturerId) throw new HttpError(404, 'Class not found');
+
+    const [insertedId] = await sequelize.query(
+        `INSERT INTO grading_configurations (class_id, version, created_by, created_at)
+         VALUES (:classId, 1, :lecturerId, NOW())`,
+        {
+            replacements: { classId, lecturerId },
+            type: QueryTypes.INSERT,
+            transaction
+        }
+    );
+    return insertedId;
+};
+
+const getClassGradingWeights = async (classId) => {
+    const configRows = await sequelize.query(
+        `SELECT id FROM grading_configurations
+         WHERE class_id = :classId
+         ORDER BY version DESC, id DESC
+         LIMIT 1`,
+        {
+            replacements: { classId },
+            type: QueryTypes.SELECT
+        }
+    );
+    const configId = configRows[0]?.id ?? null;
+    if (!configId) {
+        return { configId: null, ...DEFAULT_GRADING_WEIGHTS };
+    }
+
+    const components = await sequelize.query(
+        `SELECT name, component_type, weight
+         FROM grading_components
+         WHERE grading_configuration_id = :configId`,
+        {
+            replacements: { configId },
+            type: QueryTypes.SELECT
+        }
+    );
+    if (!components.length) {
+        return { configId, ...DEFAULT_GRADING_WEIGHTS };
+    }
+
+    const weights = { ...DEFAULT_GRADING_WEIGHTS };
+    for (const comp of components) {
+        const name = String(comp.name ?? '').trim().toLowerCase();
+        const weight = asNumber(comp.weight);
+        if (comp.component_type === 'assignment_average' || name === 'tugas') {
+            weights.tugas = weight;
+        } else if (name === 'uts') {
+            weights.uts = weight;
+        } else if (name === 'uas') {
+            weights.uas = weight;
+        } else if (
+            comp.component_type === 'attendance' ||
+            name === 'kehadiran' ||
+            name === 'absensi'
+        ) {
+            weights.kehadiran = weight;
+        }
+    }
+    return { configId, ...weights };
+};
+
+const calculateStudentGradeBreakdown = async (
+    classId,
+    enrollmentId,
+    weightsInput
+) => {
+    const weights = weightsInput ?? (await getClassGradingWeights(classId));
+
+    const [assessments, sessionRows, attendanceRows] = await Promise.all([
+        sequelize.query(
+            `SELECT a.id, a.title, a.max_score, sc.score
+             FROM assessments a
+             LEFT JOIN assessment_scores sc
+               ON sc.assessment_id = a.id
+              AND sc.enrollment_id = :enrollmentId
+             WHERE a.class_id = :classId
+             ORDER BY a.id ASC`,
+            {
+                replacements: { classId, enrollmentId },
+                type: QueryTypes.SELECT
+            }
+        ),
+        sequelize.query(
+            `SELECT COUNT(*) AS total
+             FROM attendance_sessions
+             WHERE class_id = :classId`,
+            {
+                replacements: { classId },
+                type: QueryTypes.SELECT
+            }
+        ),
+        sequelize.query(
+            `SELECT SUM(CASE WHEN ar.status <> 'absent' THEN 1 ELSE 0 END) AS attended
+             FROM attendance_records ar
+             JOIN attendance_sessions sess
+               ON sess.id = ar.attendance_session_id
+             WHERE sess.class_id = :classId
+               AND ar.enrollment_id = :enrollmentId`,
+            {
+                replacements: { classId, enrollmentId },
+                type: QueryTypes.SELECT
+            }
+        )
+    ]);
+
+    let tugasTotalScore = 0;
+    let tugasCount = 0;
+    const utsScores = [];
+    const uasScores = [];
+
+    for (const item of assessments) {
+        const maxScore = asNumber(item.max_score, 100) || 100;
+        const normalized =
+            item.score === null || item.score === undefined
+                ? 0
+                : Math.min(100, Math.max(0, (asNumber(item.score) / maxScore) * 100));
+
+        if (/(^|\b)UTS\b/i.test(item.title)) {
+            utsScores.push(normalized);
+        } else if (/(^|\b)UAS\b/i.test(item.title)) {
+            uasScores.push(normalized);
+        } else {
+            tugasTotalScore += normalized;
+            tugasCount += 1;
+        }
+    }
+
+    const tugasAvg = tugasCount > 0 ? round2(tugasTotalScore / tugasCount) : 0;
+    const utsScore = utsScores.length
+        ? round2(utsScores.reduce((sum, v) => sum + v, 0) / utsScores.length)
+        : 0;
+    const uasScore = uasScores.length
+        ? round2(uasScores.reduce((sum, v) => sum + v, 0) / uasScores.length)
+        : 0;
+
+    const totalSessions = asNumber(sessionRows[0]?.total);
+    const attendedCount = asNumber(attendanceRows[0]?.attended);
+    const attendancePercent =
+        totalSessions > 0 ? round2((attendedCount / totalSessions) * 100) : 0;
+
+    const wTugas = asNumber(weights.tugas);
+    const wUts = asNumber(weights.uts);
+    const wUas = asNumber(weights.uas);
+    const wKehadiran = asNumber(weights.kehadiran);
+    const totalWeight = round2(wTugas + wUts + wUas + wKehadiran);
+
+    const tugasContribution = round2(tugasAvg * (wTugas / 100));
+    const utsContribution = round2(utsScore * (wUts / 100));
+    const uasContribution = round2(uasScore * (wUas / 100));
+    const kehadiranContribution = round2(attendancePercent * (wKehadiran / 100));
+
+    const finalScore =
+        totalWeight > 0
+            ? round2(
+                  (tugasAvg * wTugas +
+                      utsScore * wUts +
+                      uasScore * wUas +
+                      attendancePercent * wKehadiran) /
+                      totalWeight
+              )
+            : 0;
+    const gradePoint = gradePointForScore(finalScore);
+    const letter = letterForScore(Math.round(finalScore));
+
+    return {
+        weights: {
+            tugas: wTugas,
+            uts: wUts,
+            uas: wUas,
+            kehadiran: wKehadiran
+        },
+        totalWeight,
+        components: {
+            tugasAvg,
+            tugasTotalScore: round2(tugasTotalScore),
+            tugasCount,
+            utsScore,
+            uasScore,
+            attendancePercent,
+            attendedCount,
+            totalSessions,
+            tugasContribution,
+            utsContribution,
+            uasContribution,
+            kehadiranContribution
+        },
+        finalScore,
+        gradePoint,
+        letter
+    };
+};
+
+const recalculateEnrollmentCourseResult = async (
+    classId,
+    enrollmentId,
+    weightsInput
+) => {
+    const weights = weightsInput ?? (await getClassGradingWeights(classId));
+    const breakdown = await calculateStudentGradeBreakdown(
+        classId,
+        enrollmentId,
+        weights
+    );
+    const configId =
+        weights.configId ?? (await ensureGradingConfigForClass(classId));
+
+    const existing = await sequelize.query(
+        `SELECT id FROM course_results
+         WHERE enrollment_id = :enrollmentId
+         ORDER BY id DESC
+         LIMIT 1`,
+        {
+            replacements: { enrollmentId },
+            type: QueryTypes.SELECT
+        }
+    );
+
+    if (existing[0]) {
+        await sequelize.query(
+            `UPDATE course_results
+             SET final_score = :finalScore,
+                 grade_point = :gradePoint,
+                 grading_configuration_id = :configId,
+                 calculated_at = NOW()
+             WHERE id = :id`,
+            {
+                replacements: {
+                    finalScore: breakdown.finalScore,
+                    gradePoint: breakdown.gradePoint,
+                    configId,
+                    id: existing[0].id
+                },
+                type: QueryTypes.UPDATE
+            }
+        );
+    } else {
+        await sequelize.query(
+            `INSERT INTO course_results
+                 (enrollment_id, grading_configuration_id, final_score, grade_point, calculated_at)
+             VALUES (:enrollmentId, :configId, :finalScore, :gradePoint, NOW())`,
+            {
+                replacements: {
+                    enrollmentId,
+                    configId,
+                    finalScore: breakdown.finalScore,
+                    gradePoint: breakdown.gradePoint
+                },
+                type: QueryTypes.INSERT
+            }
+        );
+    }
+
+    return breakdown;
+};
+
+app.put(
+    '/lecturer/api/classes/:classId/grading-weights',
+    lecturerRequired,
+    route(async (req, res) => {
+        const classId = asNumber(req.params.classId);
+        if (!classId) throw new HttpError(400, 'Invalid class id');
+
+        await verifyLecturerClassAccess(classId, req.auth);
+
+        const tugas = Number(req.body?.tugas);
+        const uts = Number(req.body?.uts);
+        const uas = Number(req.body?.uas);
+        const kehadiran = Number(req.body?.kehadiran);
+        const notifyMobile = Boolean(req.body?.notifyMobile);
+
+        for (const [label, value] of [
+            ['tugas', tugas],
+            ['uts', uts],
+            ['uas', uas],
+            ['kehadiran', kehadiran]
+        ]) {
+            if (!Number.isFinite(value) || value < 0 || value > 100) {
+                throw new HttpError(
+                    400,
+                    `${label} weight must be between 0 and 100`
+                );
+            }
+        }
+        if (tugas + uts + uas + kehadiran <= 0) {
+            throw new HttpError(
+                400,
+                'Total bobot persentase harus lebih dari 0'
+            );
+        }
+
+        const configId = await sequelize.transaction(async (transaction) => {
+            const cfgId = await ensureGradingConfigForClass(
+                classId,
+                transaction
+            );
+
+            const assessments = await sequelize.query(
+                `SELECT id, title FROM assessments WHERE class_id = :classId`,
+                {
+                    replacements: { classId },
+                    type: QueryTypes.SELECT,
+                    transaction
+                }
+            );
+            const utsAssessment = assessments.find((a) =>
+                /(^|\b)UTS\b/i.test(a.title)
+            );
+            const uasAssessment = assessments.find((a) =>
+                /(^|\b)UAS\b/i.test(a.title)
+            );
+
+            await sequelize.query(
+                `DELETE FROM grading_components WHERE grading_configuration_id = :cfgId`,
+                {
+                    replacements: { cfgId },
+                    type: QueryTypes.DELETE,
+                    transaction
+                }
+            );
+
+            const components = [
+                {
+                    name: 'Tugas',
+                    type: 'assignment_average',
+                    weight: round2(tugas),
+                    assessmentId: null
+                },
+                {
+                    name: 'UTS',
+                    type: 'assessment',
+                    weight: round2(uts),
+                    assessmentId: utsAssessment?.id ?? null
+                },
+                {
+                    name: 'UAS',
+                    type: 'assessment',
+                    weight: round2(uas),
+                    assessmentId: uasAssessment?.id ?? null
+                },
+                {
+                    name: 'Kehadiran',
+                    type: 'attendance',
+                    weight: round2(kehadiran),
+                    assessmentId: null
+                }
+            ];
+
+            for (const comp of components) {
+                await sequelize.query(
+                    `INSERT INTO grading_components
+                         (grading_configuration_id, name, component_type, weight, assessment_id)
+                     VALUES (:cfgId, :name, :type, :weight, :assessmentId)`,
+                    {
+                        replacements: {
+                            cfgId,
+                            name: comp.name,
+                            type: comp.type,
+                            weight: comp.weight,
+                            assessmentId: comp.assessmentId
+                        },
+                        type: QueryTypes.INSERT,
+                        transaction
+                    }
+                );
+            }
+
+            return cfgId;
+        });
+
+        const activeEnrollments = await sequelize.query(
+            `SELECT id FROM enrollments
+             WHERE class_id = :classId AND status = 'active'`,
+            {
+                replacements: { classId },
+                type: QueryTypes.SELECT
+            }
+        );
+
+        const weights = {
+            configId,
+            tugas: round2(tugas),
+            uts: round2(uts),
+            uas: round2(uas),
+            kehadiran: round2(kehadiran)
+        };
+
+        for (const enr of activeEnrollments) {
+            const breakdown = await recalculateEnrollmentCourseResult(
+                classId,
+                enr.id,
+                weights
+            );
+            if (notifyMobile) {
+                await createStudentNotification(
+                    enr.id,
+                    `Nilai akhir diperbarui (${breakdown.finalScore} / ${breakdown.letter})`,
+                    `Bobot penilaian kelas diperbarui: Tugas ${weights.tugas}%, UTS ${weights.uts}%, UAS ${weights.uas}%, Kehadiran ${weights.kehadiran}%. Nilai akhir Anda saat ini ${breakdown.finalScore} (${breakdown.letter}).`
+                );
+            }
+        }
+
+        broadcastDataChanged(notifyMobile ? 'feedback' : 'grade');
+        res.json({
+            classId,
+            weights: {
+                tugas: weights.tugas,
+                uts: weights.uts,
+                uas: weights.uas,
+                kehadiran: weights.kehadiran
+            },
+            updatedCount: activeEnrollments.length
+        });
+    })
+);
+
+app.post(
+    '/lecturer/api/classes/:classId/notifications',
+    lecturerRequired,
+    route(async (req, res) => {
+        const classId = asNumber(req.params.classId);
+        const enrollmentId = req.body?.enrollmentId
+            ? asNumber(req.body.enrollmentId)
+            : 0;
+        const title = String(req.body?.title ?? '').trim();
+        const body = String(req.body?.body ?? '').trim();
+
+        if (!classId) throw new HttpError(400, 'Invalid class id');
+        if (!title) throw new HttpError(400, 'title is required');
+        if (!body) throw new HttpError(400, 'body is required');
+        if (title.length > 150) throw new HttpError(400, 'title is too long');
+
+        await verifyLecturerClassAccess(classId, req.auth);
+
+        let targets = [];
+        if (enrollmentId) {
+            const rows = await sequelize.query(
+                `SELECT id FROM enrollments
+                 WHERE id = :enrollmentId AND class_id = :classId AND status = 'active'
+                 LIMIT 1`,
+                {
+                    replacements: { enrollmentId, classId },
+                    type: QueryTypes.SELECT
+                }
+            );
+            if (!rows[0]) {
+                throw new HttpError(404, 'Enrollment not found for this class');
+            }
+            targets = rows;
+        } else {
+            targets = await sequelize.query(
+                `SELECT id FROM enrollments
+                 WHERE class_id = :classId AND status = 'active'`,
+                {
+                    replacements: { classId },
+                    type: QueryTypes.SELECT
+                }
+            );
+        }
+
+        for (const target of targets) {
+            await createStudentNotification(target.id, title, body);
+        }
+
+        broadcastDataChanged('feedback');
+        res.status(201).json({
+            classId,
+            sentCount: targets.length,
+            title,
+            body
+        });
+    })
+);
+
 // Edit one assessment score/feedback for one student enrollment.
 // Creates the assessment_scores row when the student had no score yet.
 app.patch(
@@ -879,12 +1451,13 @@ app.patch(
     route(async (req, res) => {
         const assessmentId = asNumber(req.params.assessmentId);
         const enrollmentId = asNumber(req.params.enrollmentId);
+        const notifyMobile = Boolean(req.body?.notifyMobile);
         if (!assessmentId || !enrollmentId) {
             throw new HttpError(400, 'Invalid assessment or enrollment id');
         }
 
         const assessments = await sequelize.query(
-            `SELECT id, class_id, max_score FROM assessments WHERE id = :assessmentId LIMIT 1`,
+            `SELECT id, class_id, title, max_score FROM assessments WHERE id = :assessmentId LIMIT 1`,
             {
                 replacements: { assessmentId },
                 type: QueryTypes.SELECT
@@ -957,8 +1530,269 @@ app.patch(
             );
         }
 
-        broadcastDataChanged('assessment');
-        res.json({ assessmentId, enrollmentId, score, feedback });
+        const breakdown = await recalculateEnrollmentCourseResult(
+            assessment.class_id,
+            enrollmentId
+        );
+
+        const feedbackChanged =
+            hasFeedback &&
+            Boolean(feedback) &&
+            feedback !== (existing[0]?.feedback ?? null);
+        if (notifyMobile && !feedbackChanged) {
+            await createStudentNotification(
+                enrollmentId,
+                `Nilai ${assessment.title}: ${score}/${maxScore}`,
+                `Dosen memperbarui nilai ${assessment.title} menjadi ${score}/${maxScore}. Nilai akhir Anda saat ini ${breakdown.finalScore} (${breakdown.letter}).`
+            );
+        }
+
+        broadcastDataChanged(notifyMobile || feedbackChanged ? 'feedback' : 'assessment');
+        res.json({
+            assessmentId,
+            enrollmentId,
+            score,
+            feedback,
+            courseResult: {
+                finalScore: breakdown.finalScore,
+                gradePoint: breakdown.gradePoint,
+                letter: breakdown.letter
+            }
+        });
+    })
+);
+
+const VALID_ATTENDANCE_STATUSES = new Set([
+    'present',
+    'late',
+    'excused',
+    'absent'
+]);
+
+const verifyLecturerClassAccess = async (classId, auth) => {
+    if (auth?.role === 'admin') {
+        const rows = await sequelize.query(
+            `SELECT id FROM classes WHERE id = :classId LIMIT 1`,
+            {
+                replacements: { classId },
+                type: QueryTypes.SELECT
+            }
+        );
+        if (!rows[0]) throw new HttpError(404, 'Class not found');
+        return;
+    }
+
+    const lecturer = await findLecturer(auth.sub);
+    if (!lecturer) {
+        throw new HttpError(403, 'This account has no lecturer profile');
+    }
+
+    const rows = await sequelize.query(
+        `SELECT id FROM classes WHERE id = :classId AND lecturer_id = :lecturerId LIMIT 1`,
+        {
+            replacements: { classId, lecturerId: lecturer.id },
+            type: QueryTypes.SELECT
+        }
+    );
+    if (!rows[0]) throw new HttpError(404, 'Class not found');
+};
+
+const upsertAttendanceRecord = async (sessionId, enrollmentId, status) => {
+    const existing = await sequelize.query(
+        `SELECT id FROM attendance_records
+         WHERE attendance_session_id = :sessionId AND enrollment_id = :enrollmentId
+         LIMIT 1`,
+        {
+            replacements: { sessionId, enrollmentId },
+            type: QueryTypes.SELECT
+        }
+    );
+
+    if (existing[0]) {
+        await sequelize.query(
+            `UPDATE attendance_records
+             SET status = :status, recorded_at = NOW()
+             WHERE id = :id`,
+            {
+                replacements: { status, id: existing[0].id },
+                type: QueryTypes.UPDATE
+            }
+        );
+    } else {
+        await sequelize.query(
+            `INSERT INTO attendance_records
+                 (attendance_session_id, enrollment_id, status, recorded_at)
+             VALUES (:sessionId, :enrollmentId, :status, NOW())`,
+            {
+                replacements: { sessionId, enrollmentId, status },
+                type: QueryTypes.INSERT
+            }
+        );
+    }
+};
+
+// Edit one attendance record for one student enrollment in a session.
+// Creates the attendance_records row when the session has no record for that enrollment yet.
+app.patch(
+    '/lecturer/api/attendance/:sessionId/enrollments/:enrollmentId',
+    lecturerRequired,
+    route(async (req, res) => {
+        const sessionId = asNumber(req.params.sessionId);
+        const enrollmentId = asNumber(req.params.enrollmentId);
+        const status = String(req.body?.status ?? '').trim().toLowerCase();
+
+        if (!sessionId || !enrollmentId) {
+            throw new HttpError(400, 'Invalid session or enrollment id');
+        }
+        if (!VALID_ATTENDANCE_STATUSES.has(status)) {
+            throw new HttpError(
+                400,
+                'status must be one of: present, late, excused, absent'
+            );
+        }
+
+        const sessions = await sequelize.query(
+            `SELECT id, class_id, session_date FROM attendance_sessions WHERE id = :sessionId LIMIT 1`,
+            {
+                replacements: { sessionId },
+                type: QueryTypes.SELECT
+            }
+        );
+        const session = sessions[0];
+        if (!session) throw new HttpError(404, 'Attendance session not found');
+
+        await verifyLecturerClassAccess(session.class_id, req.auth);
+
+        const enrollments = await sequelize.query(
+            `SELECT id FROM enrollments
+             WHERE id = :enrollmentId AND class_id = :classId
+             LIMIT 1`,
+            {
+                replacements: { enrollmentId, classId: session.class_id },
+                type: QueryTypes.SELECT
+            }
+        );
+        if (!enrollments[0]) {
+            throw new HttpError(404, 'Enrollment not found for this class');
+        }
+
+        const sessionDate = sessions[0].session_date;
+        await upsertAttendanceRecord(sessionId, enrollmentId, status);
+        const breakdown = await recalculateEnrollmentCourseResult(
+            session.class_id,
+            enrollmentId
+        );
+
+        const notifyMobile = Boolean(req.body?.notifyMobile);
+        if (notifyMobile) {
+            const label = ATTENDANCE_LABELS[status] ?? status;
+            await createStudentNotification(
+                enrollmentId,
+                `Kehadiran diperbarui: ${label}`,
+                `Status kehadiran Anda pada sesi ${sessionDate} diubah menjadi ${label}. Nilai akhir saat ini ${breakdown.finalScore} (${breakdown.letter}).`
+            );
+        }
+
+        broadcastDataChanged(notifyMobile ? 'feedback' : 'attendance');
+        res.json({ sessionId, enrollmentId, status });
+    })
+);
+
+// Create (or reuse) an attendance session for a class date, optionally recording a student's status.
+app.post(
+    '/lecturer/api/classes/:classId/attendance-sessions',
+    lecturerRequired,
+    route(async (req, res) => {
+        const classId = asNumber(req.params.classId);
+        const sessionDate = String(req.body?.sessionDate ?? '').trim();
+        const enrollmentId = req.body?.enrollmentId
+            ? asNumber(req.body.enrollmentId)
+            : 0;
+        const status = req.body?.status
+            ? String(req.body.status).trim().toLowerCase()
+            : '';
+        const notifyMobile = Boolean(req.body?.notifyMobile);
+
+        if (!classId) throw new HttpError(400, 'Invalid class id');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(sessionDate)) {
+            throw new HttpError(400, 'sessionDate must be YYYY-MM-DD');
+        }
+        if (status && !VALID_ATTENDANCE_STATUSES.has(status)) {
+            throw new HttpError(
+                400,
+                'status must be one of: present, late, excused, absent'
+            );
+        }
+
+        await verifyLecturerClassAccess(classId, req.auth);
+
+        const existingSessions = await sequelize.query(
+            `SELECT id FROM attendance_sessions
+             WHERE class_id = :classId AND session_date = :sessionDate
+             LIMIT 1`,
+            {
+                replacements: { classId, sessionDate },
+                type: QueryTypes.SELECT
+            }
+        );
+
+        let sessionId = existingSessions[0]?.id;
+        if (!sessionId) {
+            const [insertedId] = await sequelize.query(
+                `INSERT INTO attendance_sessions (class_id, session_date, created_at)
+                 VALUES (:classId, :sessionDate, NOW())`,
+                {
+                    replacements: { classId, sessionDate },
+                    type: QueryTypes.INSERT
+                }
+            );
+            sessionId = insertedId;
+        }
+
+        if (enrollmentId && status) {
+            const enrollments = await sequelize.query(
+                `SELECT id FROM enrollments
+                 WHERE id = :enrollmentId AND class_id = :classId
+                 LIMIT 1`,
+                {
+                    replacements: { enrollmentId, classId },
+                    type: QueryTypes.SELECT
+                }
+            );
+            if (!enrollments[0]) {
+                throw new HttpError(404, 'Enrollment not found for this class');
+            }
+            await upsertAttendanceRecord(sessionId, enrollmentId, status);
+            if (notifyMobile) {
+                const label = ATTENDANCE_LABELS[status] ?? status;
+                await createStudentNotification(
+                    enrollmentId,
+                    `Kehadiran dicatat: ${label}`,
+                    `Status kehadiran Anda pada pertemuan ${sessionDate} dicatat sebagai ${label}.`
+                );
+            }
+        }
+
+        const activeEnrollments = await sequelize.query(
+            `SELECT id FROM enrollments WHERE class_id = :classId AND status = 'active'`,
+            {
+                replacements: { classId },
+                type: QueryTypes.SELECT
+            }
+        );
+        const weights = await getClassGradingWeights(classId);
+        for (const enr of activeEnrollments) {
+            await recalculateEnrollmentCourseResult(classId, enr.id, weights);
+        }
+
+        broadcastDataChanged(notifyMobile ? 'feedback' : 'attendance');
+        res.status(201).json({
+            sessionId,
+            classId,
+            sessionDate,
+            enrollmentId: enrollmentId || null,
+            status: status || null
+        });
     })
 );
 
@@ -1142,24 +1976,61 @@ app.get(
         const course = rows[0];
         if (!course) throw new HttpError(404, 'Class not found');
 
-        const students = await sequelize.query(
-            `SELECT s.id, s.student_id AS nim, s.full_name AS name,
-                    e.id AS enrollment_id,
-                    cr.final_score, cr.grade_point
-             FROM enrollments e
-             JOIN students s ON s.id = e.student_id
-             LEFT JOIN course_results cr
-               ON cr.id = (
-                   SELECT MAX(id) FROM course_results
-                   WHERE enrollment_id = e.id
-               )
-             WHERE e.class_id = :classId AND e.status = 'active'
-             ORDER BY s.full_name, s.id`,
-            {
-                replacements: { classId },
-                type: QueryTypes.SELECT
-            }
-        );
+        const [students, sessionCountRows, attendanceRows] = await Promise.all([
+            sequelize.query(
+                `SELECT s.id, s.student_id AS nim, s.full_name AS name,
+                        e.id AS enrollment_id,
+                        cr.final_score, cr.grade_point
+                 FROM enrollments e
+                 JOIN students s ON s.id = e.student_id
+                 LEFT JOIN course_results cr
+                   ON cr.id = (
+                       SELECT MAX(id) FROM course_results
+                       WHERE enrollment_id = e.id
+                   )
+                 WHERE e.class_id = :classId AND e.status = 'active'
+                 ORDER BY s.full_name, s.id`,
+                {
+                    replacements: { classId },
+                    type: QueryTypes.SELECT
+                }
+            ),
+            sequelize.query(
+                `SELECT COUNT(*) AS total
+                 FROM attendance_sessions
+                 WHERE class_id = :classId`,
+                {
+                    replacements: { classId },
+                    type: QueryTypes.SELECT
+                }
+            ),
+            sequelize.query(
+                `SELECT ar.enrollment_id, ar.status, sess.session_date, sess.id AS session_id
+                 FROM attendance_records ar
+                 JOIN attendance_sessions sess
+                   ON sess.id = ar.attendance_session_id
+                 WHERE sess.class_id = :classId
+                 ORDER BY sess.session_date DESC, sess.id DESC`,
+                {
+                    replacements: { classId },
+                    type: QueryTypes.SELECT
+                }
+            )
+        ]);
+
+        const totalSessions = asNumber(sessionCountRows[0]?.total);
+        const attendanceByEnrollment = new Map();
+        for (const row of attendanceRows) {
+            const entry = attendanceByEnrollment.get(row.enrollment_id) ?? {
+                recordedCount: 0,
+                presentCount: 0,
+                latestStatus: null
+            };
+            entry.recordedCount += 1;
+            if (row.status !== 'absent') entry.presentCount += 1;
+            if (entry.latestStatus === null) entry.latestStatus = row.status;
+            attendanceByEnrollment.set(row.enrollment_id, entry);
+        }
 
         res.json({
             class: {
@@ -1174,6 +2045,11 @@ app.get(
                     student.final_score === null
                         ? null
                         : asNumber(student.final_score);
+                const att = attendanceByEnrollment.get(student.enrollment_id) ?? {
+                    recordedCount: 0,
+                    presentCount: 0,
+                    latestStatus: null
+                };
                 return {
                     id: student.id,
                     nim: student.nim,
@@ -1187,7 +2063,14 @@ app.get(
                     letter:
                         finalScore === null
                             ? null
-                            : letterForScore(Math.round(finalScore))
+                            : letterForScore(Math.round(finalScore)),
+                    attendancePercent: att.recordedCount
+                        ? Math.round((att.presentCount / att.recordedCount) * 100)
+                        : null,
+                    presentCount: att.presentCount,
+                    recordedCount: att.recordedCount,
+                    totalSessions,
+                    latestAttendanceStatus: att.latestStatus
                 };
             })
         });
@@ -1239,7 +2122,7 @@ app.get(
         const student = studentRows[0];
         if (!student) throw new HttpError(404, 'Student is not enrolled in this class');
 
-        const [assessments, resultRows] = await Promise.all([
+        const [assessments, resultRows, attendanceRows] = await Promise.all([
             sequelize.query(
                 `SELECT a.id AS assessment_id, a.title, a.type, a.max_score,
                         a.due_at, sc.id AS assessment_score_id, sc.score,
@@ -1272,10 +2155,56 @@ app.get(
                     replacements: { enrollmentId: student.enrollment_id },
                     type: QueryTypes.SELECT
                 }
+            ),
+            sequelize.query(
+                `SELECT sess.id AS session_id, sess.session_date,
+                        ar.id AS record_id, ar.status, ar.recorded_at
+                 FROM attendance_sessions sess
+                 LEFT JOIN attendance_records ar
+                   ON ar.attendance_session_id = sess.id
+                  AND ar.enrollment_id = :enrollmentId
+                 WHERE sess.class_id = :classId
+                 ORDER BY sess.session_date ASC, sess.id ASC`,
+                {
+                    replacements: {
+                        enrollmentId: student.enrollment_id,
+                        classId
+                    },
+                    type: QueryTypes.SELECT
+                }
             )
         ]);
 
         const result = resultRows[0] ?? null;
+        let presentCount = 0;
+        let lateCount = 0;
+        let excusedCount = 0;
+        let absentCount = 0;
+        let recordedSessions = 0;
+        const attendance = attendanceRows.map((row, index) => {
+            if (row.status) {
+                recordedSessions += 1;
+                if (row.status === 'present') presentCount += 1;
+                else if (row.status === 'late') lateCount += 1;
+                else if (row.status === 'excused') excusedCount += 1;
+                else if (row.status === 'absent') absentCount += 1;
+            }
+            return {
+                sessionId: row.session_id,
+                recordId: row.record_id ?? null,
+                sessionDate: row.session_date,
+                title: `Pertemuan ${index + 1}`,
+                status: row.status ?? null,
+                recordedAt: row.recorded_at ?? null
+            };
+        });
+        const attendedCount = presentCount + lateCount + excusedCount;
+
+        const grading = await calculateStudentGradeBreakdown(
+            classId,
+            student.enrollment_id
+        );
+
         res.json({
             class: {
                 id: course.id,
@@ -1297,7 +2226,13 @@ app.get(
                       gradePoint: asNumber(result.grade_point),
                       letter: letterForScore(Math.round(asNumber(result.final_score)))
                   }
-                : null,
+                : {
+                      id: 0,
+                      finalScore: grading.finalScore,
+                      gradePoint: grading.gradePoint,
+                      letter: grading.letter
+                  },
+            grading,
             assessments: assessments.map((assessment) => ({
                 assessmentId: assessment.assessment_id,
                 assessmentScoreId: assessment.assessment_score_id,
@@ -1311,7 +2246,19 @@ app.get(
                 feedback: assessment.feedback || null,
                 submittedAt: assessment.submitted_at,
                 dueAt: assessment.due_at
-            }))
+            })),
+            attendance,
+            attendanceSummary: {
+                totalSessions: attendance.length,
+                recordedSessions,
+                presentCount,
+                lateCount,
+                excusedCount,
+                absentCount,
+                attendancePercent: recordedSessions
+                    ? Math.round((attendedCount / recordedSessions) * 100)
+                    : null
+            }
         });
     })
 );
@@ -1379,6 +2326,13 @@ app.get(
     })
 );
 
+/// Cheap change token for clients without a working WebSocket. It carries no
+/// student data, so it is safe to leave unauthenticated.
+app.get('/meta/version', (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json({ version: dataVersion, at: Date.now() });
+});
+
 app.get('/', (_req, res) => {
     res.json({
         name: 'NEXA API',
@@ -1392,6 +2346,7 @@ app.get('/', (_req, res) => {
             'GET /lecturer/dashboard',
             'GET /lecturer/classes',
             'GET /lecturer/feedback',
+            'GET /meta/version',
             'GET /health'
         ]
     });
@@ -1423,6 +2378,17 @@ app.use((error, _req, res, _next) => {
 const start = async () => {
     await sequelize.authenticate();
 
+    await sequelize.query(`
+        CREATE TABLE IF NOT EXISTS student_notifications (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            enrollment_id BIGINT UNSIGNED NOT NULL,
+            title VARCHAR(150) NOT NULL,
+            body TEXT NOT NULL,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_student_notifications_enrollment (enrollment_id)
+        )
+    `);
+
     const server = app.listen(PORT, HOST, () => {
         console.log(`NEXA API listening on http://localhost:${PORT}`);
         console.log(`Android emulator: http://10.0.2.2:${PORT}`);
@@ -1433,9 +2399,11 @@ const start = async () => {
     const wss = new WebSocketServer({ server, path: '/ws' });
 
     broadcastDataChanged = (scope = 'all') => {
+        dataVersion += 1;
         const payload = JSON.stringify({
             type: 'data-changed',
             scope,
+            version: dataVersion,
             at: Date.now()
         });
         for (const client of wss.clients) {
@@ -1446,7 +2414,13 @@ const start = async () => {
     };
 
     wss.on('connection', (socket) => {
-        socket.send(JSON.stringify({ type: 'connected', at: Date.now() }));
+        socket.send(
+            JSON.stringify({
+                type: 'connected',
+                version: dataVersion,
+                at: Date.now()
+            })
+        );
         socket.on('error', () => {
             // A broken client must not crash the API.
         });

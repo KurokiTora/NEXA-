@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 
 import '../core/app_config.dart';
+import '../core/services/background_sync_bridge.dart';
+import '../core/services/nexa_notification_service.dart';
 import '../core/storage/secure_token_storage.dart';
 import '../core/storage/settings_storage.dart';
 import '../data/remote/http_nexa_api.dart';
@@ -22,15 +24,21 @@ class AuthState extends ChangeNotifier {
     required SecureTokenStorage tokens,
     required SettingsStorage settings,
     required NexaRepository repository,
-  })  : _api = api,
-        _tokens = tokens,
-        _settings = settings,
-        _repository = repository;
+    NexaNotificationService? notifications,
+    BackgroundSyncBridge? backgroundSync,
+  }) : _api = api,
+       _tokens = tokens,
+       _settings = settings,
+       _repository = repository,
+       _notifications = notifications,
+       _backgroundSync = backgroundSync;
 
   final NexaApi _api;
   final SecureTokenStorage _tokens;
   final SettingsStorage _settings;
   final NexaRepository _repository;
+  final NexaNotificationService? _notifications;
+  final BackgroundSyncBridge? _backgroundSync;
 
   AuthStatus _status = AuthStatus.loggedOut;
 
@@ -59,6 +67,9 @@ class AuthState extends ChangeNotifier {
     final api = _api;
     if (api is HttpNexaApi) {
       api.preferBaseUrl(normalized);
+      if (_status == AuthStatus.loggedIn) {
+        await _syncSessionServices(rememberMe: _settings.rememberMe);
+      }
     }
     notifyListeners();
   }
@@ -76,19 +87,54 @@ class AuthState extends ChangeNotifier {
     final storedSession = hasSession ?? await _tokens.hasSession();
     if (storedSession && _settings.rememberMe) {
       _status = AuthStatus.loggedIn;
+      await _syncSessionServices(rememberMe: true);
     } else {
       if (storedSession) {
         await _tokens.clear();
+        await _backgroundSync?.stopSync();
+        await _notifications?.cancelSessionNotifications();
         // The cache can be large; wipe it in the background so the splash
         // doesn't wait for the database. Login/logout await it before their
         // own clear so two purges never race.
-        _backgroundPurge = _repository
-            .clearLocalData()
-            .catchError((Object _) {});
+        _backgroundPurge = _repository.clearLocalData().catchError(
+          (Object _) {},
+        );
       }
       _status = AuthStatus.loggedOut;
     }
     notifyListeners();
+  }
+
+  Future<void> _syncSessionServices({
+    required bool rememberMe,
+    String? accessToken,
+    String? refreshToken,
+  }) async {
+    if (!(_notifications?.enabled ?? false)) {
+      await _backgroundSync?.stopSync();
+      return;
+    }
+    final access = accessToken ?? await _tokens.readAccessToken();
+    final refresh = refreshToken ?? await _tokens.readRefreshToken();
+    if (access == null || access.isEmpty) return;
+
+    await _notifications?.scheduleSessionNotifications(
+      refreshToken: refresh,
+      accessToken: access,
+      rememberMe: rememberMe,
+    );
+
+    final api = _api;
+    if (api is HttpNexaApi) {
+      final seen = await _repository.feedbackSignatures();
+      await _backgroundSync?.startSync(
+        baseUrl: api.currentBaseUrl,
+        accessToken: access,
+        refreshToken: refresh ?? '',
+        rememberMe: rememberMe,
+        seenSignatures: seen.toList(growable: false),
+      );
+    }
   }
 
   Future<void> _awaitBackgroundPurge() async {
@@ -120,10 +166,17 @@ class AuthState extends ChangeNotifier {
     await _settings.setRememberMe(rememberMe);
 
     _status = AuthStatus.loggedIn;
+    await _syncSessionServices(
+      rememberMe: rememberMe,
+      accessToken: session.accessToken,
+      refreshToken: session.refreshToken,
+    );
     notifyListeners();
   }
 
   Future<void> logout() async {
+    await _backgroundSync?.stopSync();
+    await _notifications?.cancelAll();
     await _tokens.clear();
     await _awaitBackgroundPurge();
     await _repository.clearLocalData();

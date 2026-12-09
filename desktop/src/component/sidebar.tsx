@@ -30,7 +30,7 @@ export default function Sidebar() {
         NEXA
       </NavLink>
 
-      <nav className="app-nav" aria-label="Navigasi utama">
+      <nav className="app-nav" aria-label="Main navigation">
         {menuItems.map(({ label, path, Icon }) => (
           <NavLink
             key={path}

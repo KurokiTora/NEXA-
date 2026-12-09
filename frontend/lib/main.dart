@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import 'core/app_config.dart';
+import 'core/services/background_sync_bridge.dart';
 import 'core/services/nexa_notification_service.dart';
 import 'core/services/realtime_sync_service.dart';
 import 'core/storage/secure_token_storage.dart';
@@ -55,7 +56,11 @@ void main() {
   _bootStopwatch.start();
   WidgetsFlutterBinding.ensureInitialized();
   _logBoot(
-    'engine binding ready (${kReleaseMode ? 'release' : kProfileMode ? 'profile' : 'debug'})',
+    'engine binding ready (${kReleaseMode
+        ? 'release'
+        : kProfileMode
+        ? 'profile'
+        : 'debug'})',
   );
   // Draw the branded splash right away; storage/plugins/session restore run
   // behind it instead of holding up the first Flutter frame.
@@ -67,6 +72,7 @@ class _AppServices {
   const _AppServices({
     required this.repository,
     required this.notifications,
+    required this.backgroundSync,
     required this.auth,
     required this.sync,
     required this.realtime,
@@ -74,6 +80,7 @@ class _AppServices {
 
   final NexaRepository repository;
   final NexaNotificationService notifications;
+  final BackgroundSyncBridge backgroundSync;
   final AuthState auth;
   final SyncState sync;
   final RealtimeSyncService realtime;
@@ -87,10 +94,10 @@ class NexaBootstrap extends StatefulWidget {
 }
 
 class _NexaBootstrapState extends State<NexaBootstrap> {
-  late final Future<_AppServices> _initialization = _initialize();
-
   _AppServices? _services;
+  Object? _bootstrapError;
   bool _splashFinished = false;
+  int _initGeneration = 0;
 
   @override
   void initState() {
@@ -98,16 +105,33 @@ class _NexaBootstrapState extends State<NexaBootstrap> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _logBoot('first frame rendered');
     });
-    _initialization.then(
+    _startInitialization();
+  }
+
+  /// Starts (or restarts) the startup work. The splash never waits for it, so
+  /// a slow Keystore/preferences read cannot stretch the brand animation.
+  void _startInitialization() {
+    final generation = ++_initGeneration;
+    final initialization = _initialize();
+    initialization.then(
       (services) {
-        if (!mounted) return;
+        if (!mounted || generation != _initGeneration) return;
         setState(() => _services = services);
       },
       onError: (Object error) {
-        // Keep the splash up; the next launch can try again.
+        if (!mounted || generation != _initGeneration) return;
         debugPrint('NEXA bootstrap failed: $error');
+        setState(() => _bootstrapError = error);
       },
     );
+  }
+
+  void _retryInitialization() {
+    setState(() {
+      _services = null;
+      _bootstrapError = null;
+    });
+    _startInitialization();
   }
 
   Future<_AppServices> _initialize() async {
@@ -115,8 +139,6 @@ class _NexaBootstrapState extends State<NexaBootstrap> {
     //   tokens   -> flutter_secure_storage (secrets)
     //   database -> Drift / SQLite        (cached backend data)
     final tokens = SecureTokenStorage();
-    // Start the secure-storage read immediately; it runs in parallel with
-    // shared_preferences instead of after it.
     final sessionProbe = tokens.hasSession().then<bool>(
       (value) => value,
       onError: (Object _) => false,
@@ -132,8 +154,9 @@ class _NexaBootstrapState extends State<NexaBootstrap> {
         ? MockNexaApi(simulateOffline: AppConfig.mockSimulateOffline)
         : HttpNexaApi(
             baseUrls: AppConfig.baseUrls,
-            preferredBaseUrl:
-                AppConfig.normalizeBaseUrl(settings.serverBaseUrl),
+            preferredBaseUrl: AppConfig.normalizeBaseUrl(
+              settings.serverBaseUrl,
+            ),
             timeout: AppConfig.requestTimeout,
             probeTimeout: AppConfig.probeTimeout,
             chatTimeout: AppConfig.chatTimeout,
@@ -147,6 +170,8 @@ class _NexaBootstrapState extends State<NexaBootstrap> {
     _logBoot('database + api + repository ready');
 
     final notifications = NexaNotificationService(settings: settings);
+    final backgroundSync = BackgroundSyncBridge()
+      ..attachTapHandler(_openNotification);
     // Notification setup (timezone + channels) is slow and not needed for the
     // first frame. Start it in the background; callers wait for the same
     // future when they actually need it.
@@ -154,6 +179,12 @@ class _NexaBootstrapState extends State<NexaBootstrap> {
       notifications
           .initialize(onSelect: _openNotification)
           .catchError((Object _) {}),
+    );
+    unawaited(
+      backgroundSync
+          .takeInitialPayload()
+          .then(_openNotification)
+          .catchError((_) {}),
     );
     _logBoot('notification setup started (background)');
 
@@ -165,6 +196,8 @@ class _NexaBootstrapState extends State<NexaBootstrap> {
       tokens: tokens,
       settings: settings,
       repository: repository,
+      notifications: notifications,
+      backgroundSync: backgroundSync,
     );
     try {
       await auth.restore(hasSession: hasSession); // Login vs Dashboard
@@ -175,7 +208,14 @@ class _NexaBootstrapState extends State<NexaBootstrap> {
       'auth restore done (${auth.isLoggedIn ? 'logged in' : 'logged out'})',
     );
 
-    final sync = SyncState(repository, notifications: notifications);
+    final sync = SyncState(
+      repository,
+      notifications: notifications,
+      backgroundSync: backgroundSync,
+      tokens: tokens,
+      baseUrl: () => api is HttpNexaApi ? api.currentBaseUrl : null,
+      rememberMe: () => auth.rememberMe,
+    );
     final realtime = RealtimeSyncService(
       sync: sync,
       baseUrl: () => api is HttpNexaApi ? api.currentBaseUrl : null,
@@ -184,6 +224,7 @@ class _NexaBootstrapState extends State<NexaBootstrap> {
     return _AppServices(
       repository: repository,
       notifications: notifications,
+      backgroundSync: backgroundSync,
       auth: auth,
       sync: sync,
       realtime: realtime,
@@ -199,7 +240,9 @@ class _NexaBootstrapState extends State<NexaBootstrap> {
         title: 'NEXA',
         theme: _buildTheme(),
         home: SplashPage(
-          initialization: _initialization,
+          bootstrapReady: services != null,
+          bootstrapFailed: _bootstrapError != null,
+          onRetry: _retryInitialization,
           onFinished: () {
             if (mounted) setState(() => _splashFinished = true);
           },
@@ -211,6 +254,7 @@ class _NexaBootstrapState extends State<NexaBootstrap> {
       providers: [
         Provider<NexaRepository>.value(value: services.repository),
         Provider<NexaNotificationService>.value(value: services.notifications),
+        Provider<BackgroundSyncBridge>.value(value: services.backgroundSync),
         Provider<RealtimeSyncService>.value(value: services.realtime),
         ChangeNotifierProvider<AuthState>.value(value: services.auth),
         ChangeNotifierProvider<SyncState>.value(value: services.sync),

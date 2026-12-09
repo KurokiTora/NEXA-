@@ -87,6 +87,7 @@ class _DashboardPageState extends State<DashboardPage> {
     if (next && granted) {
       await sync.syncClassReminders();
     }
+    await sync.syncBackgroundRegistration();
     if (!mounted) return;
     setState(() {});
 

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+
 import '../style/color_style.dart';
 import '../style/text_style.dart';
 import '../widgets/nexa_mark.dart';
@@ -12,21 +13,24 @@ import '../widgets/nexa_mark.dart';
 ///   52% - 66%  tagline fades + slides up
 ///   50% - 92%  loading line fills left -> right
 ///
-/// The app now starts this animation immediately (before storage/plugin setup)
-/// and passes an [initialization] future. The logo stays on screen until that
-/// future finishes, then a very short fade hands over to the first real page.
+/// The app starts this animation immediately (before storage/plugin setup).
+/// The brand animation always lasts the same short time: startup work must not
+/// stretch it. If startup takes longer, the parent shows a small loading gate
+/// after the animation.
 class SplashPage extends StatefulWidget {
   const SplashPage({
     super.key,
-    required this.initialization,
     required this.onFinished,
+    this.bootstrapReady = true,
+    this.bootstrapFailed = false,
+    this.onRetry,
   });
-
-  /// Completes when the data layer, stored session and providers are ready.
-  final Future<void> initialization;
 
   /// Called after the fade-out finishes, so the parent can swap in the app.
   final VoidCallback onFinished;
+  final bool bootstrapReady;
+  final bool bootstrapFailed;
+  final VoidCallback? onRetry;
 
   @override
   State<SplashPage> createState() => _SplashPageState();
@@ -35,6 +39,7 @@ class SplashPage extends StatefulWidget {
 class _SplashPageState extends State<SplashPage> with TickerProviderStateMixin {
   late final AnimationController _controller;
   late final AnimationController _exitController;
+  late final AnimationController _waitingController;
   final _watch = Stopwatch()..start();
 
   void _log(String label) =>
@@ -49,9 +54,11 @@ class _SplashPageState extends State<SplashPage> with TickerProviderStateMixin {
   late final Animation<double> _taglineOpacity;
   late final Animation<Offset> _taglineSlide;
   late final Animation<double> _loading;
+  bool _brandFinished = false;
+  bool _fadeStarted = false;
 
-  static const _duration = Duration(milliseconds: 350);
-  static const _exitDuration = Duration(milliseconds: 80);
+  static const _duration = Duration(milliseconds: 300);
+  static const _exitDuration = Duration(milliseconds: 60);
 
   static const _logoWidth = 210.0;
   static const _logoHeight = _logoWidth * 237 / 774;
@@ -63,17 +70,22 @@ class _SplashPageState extends State<SplashPage> with TickerProviderStateMixin {
   void initState() {
     super.initState();
     _controller = AnimationController(vsync: this, duration: _duration);
-    _exitController =
-        AnimationController(vsync: this, duration: _exitDuration);
+    _exitController = AnimationController(vsync: this, duration: _exitDuration);
+    _waitingController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
+    );
 
     Animation<double> iv(double a, double b, Curve c) => CurvedAnimation(
-          parent: _controller,
-          curve: Interval(a, b, curve: c),
-        );
+      parent: _controller,
+      curve: Interval(a, b, curve: c),
+    );
 
     // 1) X mark pops in
-    _markScale = Tween<double>(begin: 0.4, end: 1.0)
-        .animate(iv(0.0, 0.12, Curves.easeOutBack));
+    _markScale = Tween<double>(
+      begin: 0.4,
+      end: 1.0,
+    ).animate(iv(0.0, 0.12, Curves.easeOutBack));
     _markOpacity = iv(0.0, 0.08, Curves.easeOut);
 
     // 2) flood: color grows from the X until it covers the screen
@@ -82,13 +94,17 @@ class _SplashPageState extends State<SplashPage> with TickerProviderStateMixin {
     // 3) flood fades out, wordmark appears
     _floodFade = iv(0.38, 0.52, Curves.easeOut);
     _logoOpacity = iv(0.42, 0.56, Curves.easeOut);
-    _logoScale = Tween<double>(begin: 0.9, end: 1.0)
-        .animate(iv(0.42, 0.56, Curves.easeOutCubic));
+    _logoScale = Tween<double>(
+      begin: 0.9,
+      end: 1.0,
+    ).animate(iv(0.42, 0.56, Curves.easeOutCubic));
 
     // 4) tagline + loading line
     _taglineOpacity = iv(0.52, 0.66, Curves.easeOut);
-    _taglineSlide = Tween<Offset>(begin: const Offset(0, 0.3), end: Offset.zero)
-        .animate(iv(0.52, 0.66, Curves.easeOutCubic));
+    _taglineSlide = Tween<Offset>(
+      begin: const Offset(0, 0.3),
+      end: Offset.zero,
+    ).animate(iv(0.52, 0.66, Curves.easeOutCubic));
     _loading = iv(0.50, 0.92, Curves.easeInOut);
 
     _controller.forward();
@@ -98,17 +114,40 @@ class _SplashPageState extends State<SplashPage> with TickerProviderStateMixin {
     });
   }
 
-  /// Wait for bootstrap, then play the short fade-out and hand over.
+  @override
+  void didUpdateWidget(covariant SplashPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncWaitingAnimation();
+    if (!oldWidget.bootstrapReady &&
+        widget.bootstrapReady &&
+        _brandFinished &&
+        !widget.bootstrapFailed) {
+      unawaited(_playFadeAndFinish());
+    }
+  }
+
   Future<void> _finish() async {
-    _log('brand animation done, waiting for bootstrap');
-    try {
-      await widget.initialization;
-    } catch (_) {
-      // Nothing to navigate to; keep the (complete) splash on screen.
+    _log('brand animation done');
+    _brandFinished = true;
+    _syncWaitingAnimation();
+    if (!widget.bootstrapReady || widget.bootstrapFailed) return;
+    await _playFadeAndFinish();
+  }
+
+  void _syncWaitingAnimation() {
+    if (!_brandFinished || widget.bootstrapReady || widget.bootstrapFailed) {
+      _waitingController.stop();
+    } else if (!_waitingController.isAnimating) {
+      _waitingController.repeat();
+    }
+  }
+
+  Future<void> _playFadeAndFinish() async {
+    if (_fadeStarted || !widget.bootstrapReady || widget.bootstrapFailed) {
       return;
     }
-    if (!mounted) return;
-    _log('bootstrap ready');
+    _fadeStarted = true;
+    _waitingController.stop();
     await _exitController.forward();
     if (mounted) {
       _log('hand-over');
@@ -120,6 +159,7 @@ class _SplashPageState extends State<SplashPage> with TickerProviderStateMixin {
   void dispose() {
     _controller.dispose();
     _exitController.dispose();
+    _waitingController.dispose();
     super.dispose();
   }
 
@@ -132,12 +172,16 @@ class _SplashPageState extends State<SplashPage> with TickerProviderStateMixin {
     return Scaffold(
       backgroundColor: AppColor.Background,
       body: AnimatedBuilder(
-        animation: Listenable.merge([_controller, _exitController]),
+        animation: Listenable.merge([
+          _controller,
+          _exitController,
+          _waitingController,
+        ]),
         builder: (context, child) {
           final floodDiameter =
               _markSize * 0.6 + (maxDiameter - _markSize * 0.6) * _flood.value;
-          final floodOpacity = (1 - _floodFade.value) *
-              (_flood.value > 0 ? 1.0 : 0.0);
+          final floodOpacity =
+              (1 - _floodFade.value) * (_flood.value > 0 ? 1.0 : 0.0);
 
           return Opacity(
             opacity: 1 - _exitController.value,
@@ -211,16 +255,52 @@ class _SplashPageState extends State<SplashPage> with TickerProviderStateMixin {
                           color: AppColor.Primary.withValues(alpha: 0.15),
                           borderRadius: BorderRadius.circular(2),
                         ),
-                        alignment: Alignment.centerLeft,
-                        child: Container(
-                          width: _loadingWidth * _loading.value,
-                          decoration: BoxDecoration(
-                            color: AppColor.Primary,
-                            borderRadius: BorderRadius.circular(2),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(2),
+                          child: LayoutBuilder(
+                            builder: (context, constraints) {
+                              final isWaiting =
+                                  _brandFinished &&
+                                  !widget.bootstrapReady &&
+                                  !widget.bootstrapFailed;
+                              if (isWaiting) {
+                                return Align(
+                                  alignment: Alignment(
+                                    -1 + 2 * _waitingController.value,
+                                    0,
+                                  ),
+                                  child: Container(
+                                    width: 44,
+                                    color: AppColor.Primary,
+                                  ),
+                                );
+                              }
+                              return Align(
+                                alignment: Alignment.centerLeft,
+                                child: Container(
+                                  width: widget.bootstrapFailed
+                                      ? constraints.maxWidth
+                                      : constraints.maxWidth * _loading.value,
+                                  color: AppColor.Primary,
+                                ),
+                              );
+                            },
                           ),
                         ),
                       ),
                     ),
+                    if (widget.bootstrapFailed) ...[
+                      const SizedBox(height: 14),
+                      const Text(
+                        'Unable to start the app.',
+                        style: TextStyle(color: AppColor.Primary),
+                      ),
+                      if (widget.onRetry != null)
+                        TextButton(
+                          onPressed: widget.onRetry,
+                          child: const Text('Retry'),
+                        ),
+                    ],
                   ],
                 ),
               ],

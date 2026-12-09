@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_timezone/flutter_timezone.dart';
@@ -11,6 +14,7 @@ import '../storage/settings_storage.dart';
 /// Handles all local notifications for NEXA:
 ///  - Reminders before class starts (e.g. 30 minutes before)
 ///  - Alerts when new lecturer feedback appears
+///  - Alerts when the login session is about to expire or has expired
 class NexaNotificationService {
   NexaNotificationService({required SettingsStorage settings})
       : _settings = settings;
@@ -30,6 +34,14 @@ class NexaNotificationService {
   static const _feedbackChannelName = 'Feedback Alerts';
   static const _feedbackChannelDesc =
       'Notifications when new lecturer feedback is available';
+
+  static const _sessionChannelId = 'nexa_session';
+  static const _sessionChannelName = 'Session Alerts';
+  static const _sessionChannelDesc =
+      'Notifications when your login session is about to expire or has expired';
+
+  static const _sessionWarningId = 300001;
+  static const _sessionExpiredId = 300002;
 
   /// Whether the user wants notifications (stored preference).
   bool get enabled => _settings.notificationsEnabled;
@@ -124,6 +136,14 @@ class NexaNotificationService {
         importance: Importance.high,
       ),
     );
+    await android.createNotificationChannel(
+      const AndroidNotificationChannel(
+        _sessionChannelId,
+        _sessionChannelName,
+        description: _sessionChannelDesc,
+        importance: Importance.high,
+      ),
+    );
   }
 
   /// Persist the user's choice and immediately apply it.
@@ -176,8 +196,9 @@ class NexaNotificationService {
     return true;
   }
 
-  /// Schedule weekly reminders for the given schedules. Old pending reminders
-  /// are cancelled first so re-syncing doesn't create duplicates.
+  /// Schedule weekly reminders for the given schedules. Old pending class
+  /// reminders are cancelled first so re-syncing doesn't create duplicates,
+  /// without cancelling session expiry alerts.
   Future<void> syncClassReminders(
     List<ClassSchedule> schedules, {
     int minutesBefore = 30,
@@ -185,7 +206,12 @@ class NexaNotificationService {
     if (!enabled || kIsWeb) return;
     if (!await _ensureInitialized()) return;
 
-    await _plugin.cancelAllPendingNotifications();
+    final pending = await _plugin.pendingNotificationRequests();
+    for (final request in pending) {
+      if (request.id >= 100000 && request.id < 200000) {
+        await _plugin.cancel(id: request.id);
+      }
+    }
 
     for (final s in schedules) {
       var when = s.nextReminder(minutesBefore: minutesBefore);
@@ -289,6 +315,157 @@ class NexaNotificationService {
     // Deterministic id, so a repeated call replaces instead of duplicating.
     final h = a.signature.hashCode & 0x7fffffff;
     return 200000 + (h % 100000);
+  }
+
+  /// Extracts `iat` and `exp` from a JWT without requiring signature secrets.
+  static ({DateTime? issuedAt, DateTime? expiresAt}) parseJwtTimes(
+    String? token,
+  ) {
+    if (token == null || token.isEmpty) {
+      return (issuedAt: null, expiresAt: null);
+    }
+    final parts = token.split('.');
+    if (parts.length < 2) return (issuedAt: null, expiresAt: null);
+    try {
+      final decoded = utf8.decode(
+        base64Url.decode(base64Url.normalize(parts[1])),
+      );
+      final map = jsonDecode(decoded);
+      if (map is! Map<String, dynamic>) {
+        return (issuedAt: null, expiresAt: null);
+      }
+      final iatRaw = map['iat'];
+      final expRaw = map['exp'];
+      final iatSec = iatRaw is num ? iatRaw.toInt() : null;
+      final expSec = expRaw is num ? expRaw.toInt() : null;
+      return (
+        issuedAt: iatSec != null && iatSec > 0
+            ? DateTime.fromMillisecondsSinceEpoch(iatSec * 1000, isUtc: true)
+                .toLocal()
+            : null,
+        expiresAt: expSec != null && expSec > 0
+            ? DateTime.fromMillisecondsSinceEpoch(expSec * 1000, isUtc: true)
+                .toLocal()
+            : null,
+      );
+    } catch (_) {
+      return (issuedAt: null, expiresAt: null);
+    }
+  }
+
+  /// Computes how early before `exp` the warning notification should trigger.
+  static Duration sessionWarningLead(Duration? lifetime) {
+    if (lifetime == null || lifetime <= Duration.zero) {
+      return const Duration(minutes: 15);
+    }
+    if (lifetime >= const Duration(hours: 2)) {
+      return const Duration(minutes: 15);
+    }
+    final seconds = math.max(15, (lifetime.inSeconds * 0.2).round());
+    return Duration(seconds: seconds);
+  }
+
+  NotificationDetails _sessionNotificationDetails() => const NotificationDetails(
+        android: AndroidNotificationDetails(
+          _sessionChannelId,
+          _sessionChannelName,
+          channelDescription: _sessionChannelDesc,
+          importance: Importance.high,
+          priority: Priority.high,
+        ),
+        iOS: DarwinNotificationDetails(
+          presentAlert: true,
+          presentBadge: true,
+          presentSound: true,
+        ),
+        macOS: DarwinNotificationDetails(
+          presentAlert: true,
+          presentBadge: true,
+          presentSound: true,
+        ),
+      );
+
+  /// Schedules local notifications before the session expires and at expiry
+  /// so the student is warned even when the app is closed.
+  Future<void> scheduleSessionNotifications({
+    required String? refreshToken,
+    required String? accessToken,
+    required bool rememberMe,
+  }) async {
+    if (!enabled || kIsWeb) return;
+    if (!await _ensureInitialized()) return;
+
+    await cancelSessionNotifications();
+
+    final token =
+        (rememberMe && refreshToken != null && refreshToken.isNotEmpty)
+            ? refreshToken
+            : accessToken;
+    final times = parseJwtTimes(token);
+    final expiresAt = times.expiresAt;
+    if (expiresAt == null) return;
+
+    final now = DateTime.now();
+    if (!expiresAt.isAfter(now)) {
+      await notifySessionExpired();
+      return;
+    }
+
+    final lifetime =
+        times.issuedAt != null && expiresAt.isAfter(times.issuedAt!)
+            ? expiresAt.difference(times.issuedAt!)
+            : null;
+    final lead = sessionWarningLead(lifetime);
+    final warnAt = expiresAt.subtract(lead);
+    final details = _sessionNotificationDetails();
+
+    if (warnAt.isAfter(now.add(const Duration(seconds: 2)))) {
+      await _plugin.zonedSchedule(
+        id: _sessionWarningId,
+        title: 'Sesi Hampir Habis',
+        body: 'Session sebentar lagi habis, mohon login ulang lagi.',
+        scheduledDate: tz.TZDateTime.from(warnAt, tz.local),
+        notificationDetails: details,
+        androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+        payload: 'session:warning',
+      );
+    } else {
+      await _plugin.show(
+        id: _sessionWarningId,
+        title: 'Sesi Hampir Habis',
+        body: 'Session sebentar lagi habis, mohon login ulang lagi.',
+        notificationDetails: details,
+        payload: 'session:warning',
+      );
+    }
+
+    await _plugin.zonedSchedule(
+      id: _sessionExpiredId,
+      title: 'Sesi Berakhir',
+      body: 'Session Anda telah habis, mohon login ulang lagi.',
+      scheduledDate: tz.TZDateTime.from(expiresAt, tz.local),
+      notificationDetails: details,
+      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+      payload: 'session:expired',
+    );
+  }
+
+  Future<void> notifySessionExpired() async {
+    if (!enabled || kIsWeb) return;
+    if (!await _ensureInitialized()) return;
+    await _plugin.show(
+      id: _sessionExpiredId,
+      title: 'Sesi Berakhir',
+      body: 'Session Anda telah habis, mohon login ulang lagi.',
+      notificationDetails: _sessionNotificationDetails(),
+      payload: 'session:expired',
+    );
+  }
+
+  Future<void> cancelSessionNotifications() async {
+    if (!_initialized || kIsWeb) return;
+    await _plugin.cancel(id: _sessionWarningId);
+    await _plugin.cancel(id: _sessionExpiredId);
   }
 
   /// Remove pending reminders and any notification already shown.

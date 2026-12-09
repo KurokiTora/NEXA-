@@ -3,18 +3,34 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../core/errors.dart';
+import '../core/services/background_sync_bridge.dart';
 import '../core/services/nexa_notification_service.dart';
+import '../core/storage/secure_token_storage.dart';
 import '../data/models/class_schedule.dart';
 import '../data/repositories/nexa_repository.dart';
 
 /// Global "is the app syncing with the backend right now?" state.
 /// The data itself is NOT held here: screens read it from Drift streams.
 class SyncState extends ChangeNotifier {
-  SyncState(this._repository, {NexaNotificationService? notifications})
-      : _notifications = notifications;
+  SyncState(
+    this._repository, {
+    NexaNotificationService? notifications,
+    BackgroundSyncBridge? backgroundSync,
+    SecureTokenStorage? tokens,
+    String? Function()? baseUrl,
+    bool Function()? rememberMe,
+  })  : _notifications = notifications,
+        _backgroundSync = backgroundSync,
+        _tokens = tokens,
+        _baseUrl = baseUrl,
+        _rememberMe = rememberMe;
 
   final NexaRepository _repository;
   final NexaNotificationService? _notifications;
+  final BackgroundSyncBridge? _backgroundSync;
+  final SecureTokenStorage? _tokens;
+  final String? Function()? _baseUrl;
+  final bool Function()? _rememberMe;
 
   bool _isRefreshing = false;
   bool _refreshQueued = false;
@@ -43,6 +59,10 @@ class SyncState extends ChangeNotifier {
       final hadCache = await _repository.hasCachedCourses();
       final seenSignatures =
           hadCache ? await _repository.feedbackSignatures() : <String>{};
+      if (hadCache && _backgroundSync != null) {
+        final bgSeen = await _backgroundSync.getSeenSignatures();
+        seenSignatures.addAll(bgSeen);
+      }
 
       await _repository.refresh();
 
@@ -55,7 +75,13 @@ class SyncState extends ChangeNotifier {
         }
       }
       await syncClassReminders();
+      await syncBackgroundRegistration();
       return null;
+    } on UnauthorizedFailure catch (e) {
+      await _backgroundSync?.stopSync();
+      await _notifications?.notifySessionExpired();
+      _lastError = e;
+      return e;
     } on NexaException catch (e) {
       _lastError = e;
       return e;
@@ -88,6 +114,47 @@ class SyncState extends ChangeNotifier {
       await _notifications?.syncClassReminders(schedules);
     } catch (_) {
       // Scheduling is best-effort.
+    }
+  }
+
+  /// Syncs tokens, seen feedback signatures, and session expiry schedules with
+  /// the Android background service and local notification scheduler.
+  Future<void> syncBackgroundRegistration() async {
+    try {
+      final enabled = _notifications?.enabled ?? false;
+      if (!enabled) {
+        await _backgroundSync?.stopSync();
+        await _notifications?.cancelSessionNotifications();
+        return;
+      }
+
+      final access = await _tokens?.readAccessToken();
+      final refresh = await _tokens?.readRefreshToken();
+      if (access == null || access.isEmpty) {
+        await _backgroundSync?.stopSync();
+        return;
+      }
+
+      final remember = _rememberMe?.call() ?? false;
+      await _notifications?.scheduleSessionNotifications(
+        refreshToken: refresh,
+        accessToken: access,
+        rememberMe: remember,
+      );
+
+      final url = _baseUrl?.call();
+      if (url != null && url.isNotEmpty) {
+        final seen = await _repository.feedbackSignatures();
+        await _backgroundSync?.startSync(
+          baseUrl: url,
+          accessToken: access,
+          refreshToken: refresh ?? '',
+          rememberMe: remember,
+          seenSignatures: seen.toList(growable: false),
+        );
+      }
+    } catch (_) {
+      // Background registration is best-effort.
     }
   }
 

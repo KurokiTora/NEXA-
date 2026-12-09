@@ -10,9 +10,9 @@ type Message = {
 };
 
 const chatbotMenus = [
-  "Saran Dosen",
-  "Tingkat Partisipasi Mahasiswa",
-  "Rata-Rata Kelas",
+  "Lecturer Suggestions",
+  "Student Participation Level",
+  "Class Average",
 ];
 
 export default function Chatbot() {
@@ -23,12 +23,12 @@ export default function Chatbot() {
     {
       id: 1,
       sender: "user",
-      text: "Halo, saya ingin mengetahui perkembangan akademik mahasiswa.",
+      text: "Hello, I would like to know the students' academic progress.",
     },
     {
       id: 2,
       sender: "bot",
-      text: "Halo! Saya NEXA Assistant. Ada yang bisa saya bantu terkait aktivitas akademik kelas?",
+      text: "Hello! I'm NEXA Assistant. How can I help with class academic activities?",
     },
   ]);
 
@@ -42,7 +42,7 @@ export default function Chatbot() {
     });
   }, [messages]);
 
-  // Kirim pertanyaan ke backend NEXA (Groq).
+  // Send the question to the NEXA backend (Groq).
   async function handleMenuClick(menu: string) {
     if (busy) return;
 
@@ -68,7 +68,7 @@ export default function Chatbot() {
           text:
             error instanceof Error
               ? error.message
-              : "Gagal menghubungi NEXA Assistant.",
+              : "Failed to connect to NEXA Assistant.",
         },
       ]);
     } finally {

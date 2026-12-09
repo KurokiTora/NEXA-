@@ -185,6 +185,88 @@ body,
   gap: 10px;
 }
 
+/* Realtime transport badge: makes the auto-refresh visible. */
+.app-live-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+
+  min-height: 30px;
+  padding: 0 10px;
+
+  border: 1px solid var(--nexa-border);
+  border-radius: 999px;
+
+  background: #f7f9fc;
+  color: var(--nexa-muted);
+
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.app-live-dot {
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+
+  border-radius: 50%;
+  background: #94a3b8;
+}
+
+.app-live-status-live {
+  color: #0f7a4f;
+  background: #eefaf3;
+  border-color: #c9ecd9;
+}
+
+.app-live-status-live .app-live-dot {
+  background: #16a34a;
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.14);
+}
+
+.app-live-status-polling {
+  color: #9a5b00;
+  background: #fff8e8;
+  border-color: #f3e0b0;
+}
+
+.app-live-status-polling .app-live-dot {
+  background: #f59e0b;
+}
+
+.app-live-status-connecting {
+  color: #475569;
+  background: #f1f5f9;
+}
+
+.app-live-status-connecting .app-live-dot {
+  background: #64748b;
+  animation: live-pulse 1.2s ease-in-out infinite;
+}
+
+.app-live-status-offline {
+  color: #b42318;
+  background: #fff1f0;
+  border-color: #f5c6c2;
+}
+
+.app-live-status-offline .app-live-dot {
+  background: #dc2626;
+}
+
+@keyframes live-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+
+  50% {
+    opacity: 1;
+  }
+}
+
 .app-icon-button,
 .app-logout-button {
   display: inline-flex;
@@ -365,6 +447,14 @@ body,
 
   .app-header-actions {
     gap: 5px;
+  }
+
+  .app-live-status {
+    padding: 0 8px;
+  }
+
+  .app-live-label {
+    display: none;
   }
 
   .app-logout-button {

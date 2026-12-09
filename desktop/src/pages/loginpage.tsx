@@ -29,7 +29,7 @@ export default function LoginPage() {
       setError(
         loginError instanceof Error
           ? loginError.message
-          : "Login gagal. Periksa email dan password."
+          : "Login failed. Please check your email and password."
       );
     } finally {
       setLoading(false);

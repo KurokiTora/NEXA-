@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { UserRound } from "lucide-react";
 import { api, type Dashboard } from "../lib/api";
+import { useDataRevision } from "../hooks/useDataRevision";
 import "../style/dashboard.css";
 
 export default function DashboardPage() {
   const [data, setData] = useState<Dashboard | null>(null);
   const [error, setError] = useState("");
+  const revision = useDataRevision();
 
   useEffect(() => {
     api
@@ -15,10 +17,10 @@ export default function DashboardPage() {
         setError(
           requestError instanceof Error
             ? requestError.message
-            : "Gagal memuat dashboard."
+            : "Failed to load dashboard."
         )
       );
-  }, []);
+  }, [revision]);
 
   if (error) {
     return (
@@ -31,7 +33,7 @@ export default function DashboardPage() {
   if (!data) {
     return (
       <div className="dashboard-page">
-        <p>Memuat dashboard...</p>
+        <p>Loading dashboard...</p>
       </div>
     );
   }
@@ -103,7 +105,7 @@ export default function DashboardPage() {
       {/* LECTURER SCHEDULE */}
       <section className="lecturer-schedule">
         <div className="lecturer-schedule-header">
-          Jadwal Pengajar
+          Lecturer Schedule
         </div>
 
         <div className="lecturer-table-wrapper">
@@ -113,14 +115,14 @@ export default function DashboardPage() {
                 <tr key={item.id}>
                   <td>{item.courseCode}</td>
                   <td>{item.code}</td>
-                  <td>{item.students} Mahasiswa</td>
-                  <td>{item.credits} SKS</td>
+                  <td>{item.students} Students</td>
+                  <td>{item.credits} Credits</td>
                 </tr>
               ))}
 
               {!data.classes.length && (
                 <tr>
-                  <td colSpan={4}>Belum ada kelas untuk akun dosen ini.</td>
+                  <td colSpan={4}>No classes available for this lecturer account.</td>
                 </tr>
               )}
             </tbody>

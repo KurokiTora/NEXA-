@@ -84,4 +84,10 @@ flutter run -d chrome --dart-define=NEXA_API_BASE_URL=http://192.168.1.10:3000
 - Sumber kebenaran data ada di **MySQL** yang diakses lewat **backend**.
 - Aplikasi menyimpan cache lokal (offline-first) lalu menyegarkan data dari backend.
 - Perubahan dari desktop langsung dikirim ke mobile lewat WebSocket (`ws://<server>:3000/ws`), jadi data muncul tanpa reload.
-- Ada fallback refresh berkala (30 detik) dan refresh saat aplikasi dibuka kembali kalau WebSocket terblokir jaringan.
+- Kalau jaringan memblokir WebSocket (Wi-Fi kampus, NAT, firewall), mobile dan
+  desktop mengecek `GET /meta/version` tiap 5 detik dan menyegarkan data begitu
+  nomor versinya berubah. Jadi tetap tanpa reload, hanya perlu beberapa detik.
+- Fallback terakhir: refresh berkala tiap 30 detik dan refresh saat aplikasi
+  dibuka kembali.
+- Halaman desktop juga mendengarkan event yang sama, jadi dua tab/browser dosen
+  ikut ter-update otomatis.

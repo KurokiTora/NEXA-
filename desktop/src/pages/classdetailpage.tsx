@@ -1,13 +1,36 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import Card from "../component/card";
-import { api, type ClassDetail } from "../lib/api";
+import NotificationModal from "../component/notificationmodal";
+import { api, type ClassDetail, type ClassStudent } from "../lib/api";
+import {
+  attendanceStatusLabel,
+  attendanceStatusTone,
+} from "../lib/attendance";
+import { useDataRevision } from "../hooks/useDataRevision";
+
+function studentAttendanceBadge(student: ClassStudent): string {
+  if (student.recordedCount === 0) {
+    return "Attendance: Not Recorded";
+  }
+  const latest = attendanceStatusLabel(student.latestAttendanceStatus);
+  return `Attendance ${student.attendancePercent ?? 0}% · ${latest}`;
+}
+
+function studentAttendanceFooter(student: ClassStudent): string {
+  if (student.totalSessions === 0) {
+    return "No class meetings yet";
+  }
+  return `${student.presentCount}/${student.totalSessions} class meetings attended`;
+}
 
 export default function ClassDetailPage() {
   const { classId } = useParams();
   const navigate = useNavigate();
   const [data, setData] = useState<ClassDetail | null>(null);
   const [error, setError] = useState("");
+  const [notifyOpen, setNotifyOpen] = useState(false);
+  const revision = useDataRevision();
 
   useEffect(() => {
     if (!classId) return;
@@ -18,10 +41,10 @@ export default function ClassDetailPage() {
         setError(
           requestError instanceof Error
             ? requestError.message
-            : "Gagal memuat kelas."
+            : "Failed to load class."
         )
       );
-  }, [classId]);
+  }, [classId, revision]);
 
   if (error) {
     return (
@@ -40,7 +63,7 @@ export default function ClassDetailPage() {
   if (!data) {
     return (
       <div className="academic-page">
-        <p>Memuat kelas...</p>
+        <p>Loading class...</p>
       </div>
     );
   }
@@ -59,6 +82,16 @@ export default function ClassDetailPage() {
           <h1>{data.class.name}</h1>
           <p>Student list in this class.</p>
         </div>
+
+        <div className="academic-header-actions">
+          <button
+            type="button"
+            className="academic-edit-button secondary"
+            onClick={() => setNotifyOpen(true)}
+          >
+            Send Notification
+          </button>
+        </div>
       </div>
 
       <div className="academic-section-heading">
@@ -72,6 +105,10 @@ export default function ClassDetailPage() {
             key={student.id}
             title={student.name}
             subtitle={`NIM: ${student.nim}`}
+            status={studentAttendanceBadge(student)}
+            statusTone={attendanceStatusTone(student.latestAttendanceStatus)}
+            grade={student.finalScore}
+            footer={studentAttendanceFooter(student)}
             actionLabel="View Student"
             onAction={() =>
               navigate(`/classes/${classId}/students/${student.id}`)
@@ -79,8 +116,15 @@ export default function ClassDetailPage() {
           />
         ))}
 
-        {!data.students.length && <p>Belum ada mahasiswa di kelas ini.</p>}
+        {!data.students.length && <p>No students in this class.</p>}
       </div>
+
+      <NotificationModal
+        open={notifyOpen}
+        classId={data.class.id}
+        targetLabel={`All Students (${data.students.length}) · ${data.class.name}`}
+        onClose={() => setNotifyOpen(false)}
+      />
     </div>
   );
 }
