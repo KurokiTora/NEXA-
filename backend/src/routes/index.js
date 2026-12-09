@@ -2,6 +2,7 @@ import { Router } from 'express';
 import authRoutes from './authroutes.js';
 import chatbotRoutes from './chatbotRoutes.js';
 import lecturerRoutes from './lecturerroutes.js';
+import lecturerClassRoutes from './lecturerclassroutes.js';
 
 const router = Router();
 
@@ -18,6 +19,7 @@ router.get('/health', (req, res) => {
 router.use('/auth', authRoutes);
 
 router.use('/lecturer', lecturerRoutes);
+router.use('/lecturer', lecturerClassRoutes);
 
 // Chatbot
 router.use('/chatbot', chatbotRoutes);

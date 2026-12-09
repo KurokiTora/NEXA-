@@ -10,6 +10,7 @@ import DashboardPage from "./pages/dashboard";
 import ClassDetailPage from "./pages/classdetailpage";
 import StudentDetailPage from "./pages/studentdetailpage";
 import StudentFeedbackPage from "./pages/studentfeedbackpage";
+import GradingPage from "./pages/gradingpage";
 import AISettingPage from "./pages/aisettingpage";
 import Layout from "./component/layout";
 import ClassPage from "./pages/classpage";
@@ -34,8 +35,9 @@ export default function App() {
             path="/classes/:classId/students/:studentId"
             element={<StudentDetailPage />}
           />
+          <Route path="/grading" element={<GradingPage />} />
           <Route
-            path="/feedback"
+            path="/classes/:classId/students/:studentId/feedback"
             element={<StudentFeedbackPage />}
           />
           <Route path="/chatbot" element={<Chatbot />} />

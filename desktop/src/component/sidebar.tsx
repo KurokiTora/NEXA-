@@ -1,9 +1,9 @@
-
 import { NavLink } from "react-router-dom";
 import {
   LayoutDashboard,
   BookOpen,
   Settings,
+  SlidersHorizontal,
 } from "lucide-react";
 
 const menuItems = [
@@ -16,6 +16,11 @@ const menuItems = [
     label: "Classes",
     path: "/classes",
     Icon: BookOpen,
+  },
+  {
+    label: "Grading",
+    path: "/grading",
+    Icon: SlidersHorizontal,
   },
   {
     label: "Chatbot",

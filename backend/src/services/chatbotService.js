@@ -1,4 +1,3 @@
-
 const GROQ_API_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const GROQ_MODEL = 'openai/gpt-oss-20b';
 const REQUEST_TIMEOUT = 30000;
@@ -40,7 +39,14 @@ Utamakan akurasi daripada memberikan jawaban yang terlihat lengkap.
 Jika informasi tidak tersedia, jangan menebak.
 `;
 
-export async function generateChatbotReply(message) {
+// history: earlier turns [{ role: 'user' | 'assistant', content }], oldest first.
+// context: optional text with real data from the database (e.g. the
+// lecturer's class statistics) that the answer must be based on.
+export async function generateChatbotReply(
+    message,
+    history = [],
+    context = null
+) {
     const apiKey = process.env.GROQ_API_KEY;
 
     if (!apiKey) {
@@ -68,6 +74,22 @@ export async function generateChatbotReply(message) {
                         role: 'system',
                         content: SYSTEM_PROMPT
                     },
+                    ...(context
+                        ? [
+                              {
+                                  role: 'system',
+                                  content:
+                                      'DATA AKADEMIK VALID DARI DATABASE NEXA ' +
+                                      '(milik dosen yang sedang bertanya). Jawab ' +
+                                      'pertanyaan akademik hanya berdasarkan data ' +
+                                      'ini dan sebutkan angkanya. Jika angka yang ' +
+                                      'ditanyakan tidak ada di sini, katakan data ' +
+                                      'tersebut belum tersedia.\n\n' +
+                                      context
+                              }
+                          ]
+                        : []),
+                    ...history,
                     {
                         role: 'user',
                         content: message.trim()

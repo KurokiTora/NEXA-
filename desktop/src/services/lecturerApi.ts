@@ -97,17 +97,88 @@ export interface StudentDetail {
   }[];
 }
 
-export type FeedbackStatus = "New" | "Reviewed" | "Resolved";
+export interface GradeWeights {
+  assignments: number;
+  attendance: number;
+  midterm: number;
+  finalExam: number;
+}
 
-export interface FeedbackItem {
+export interface GradingSettings {
+  weights: GradeWeights;
+  midtermTitle: string | null;
+  finalExamTitle: string | null;
+}
+
+export interface GradeScaleItem {
+  letter: string;
+  minScore: number;
+  gradePoint: number;
+}
+
+export interface GradingClassInfo {
   id: number;
-  studentId: number;
-  studentName: string;
+  classCode: string;
+  courseName: string;
+  studentCount: number;
+  version: number | null;
+  synced: boolean;
+  examTitles: string[];
+}
+
+export interface GradingResultRow {
   classId: number;
-  subject: string;
-  message: string;
-  createdAt: string;
-  status: FeedbackStatus;
+  classCode: string;
+  studentId: number;
+  fullName: string;
+  studentNumber: string;
+  assignments: number | null;
+  attendance: number | null;
+  midterm: number | null;
+  finalExam: number | null;
+  finalScore: number | null;
+  letter: string | null;
+  gradePoint: number | null;
+  complete: boolean;
+  missing: string[];
+}
+
+export interface GradingData {
+  configuration: { savedAt: string } | null;
+  settings: GradingSettings;
+  defaults: GradeWeights;
+  examTitles: string[];
+  gradeScale: GradeScaleItem[];
+  classes: GradingClassInfo[];
+  results: GradingResultRow[];
+}
+
+export interface GradingSaveResult {
+  classes: {
+    classId: number;
+    classCode: string;
+    version: number;
+    newVersion: boolean;
+    calculated: number;
+    incomplete: number;
+  }[];
+  newVersions: number;
+  calculated: number;
+  incomplete: number;
+}
+
+export interface FeedbackEntry {
+  id: number;
+  title: string;
+  body: string;
+  createdAt: string; // ISO date
+}
+
+export interface StudentFeedbackData {
+  student: { id: number; fullName: string; studentNumber: string };
+  classCode: string;
+  courseName: string;
+  feedback: FeedbackEntry[];
 }
 
 export const getMe = () => request<MeData>("/auth/me");
@@ -127,7 +198,37 @@ export const getStudentDetail = (
     `/lecturer/classes/${classId}/students/${studentId}`
   );
 
-export const getFeedback = () => request<FeedbackItem[]>("/lecturer/feedback");
+export const getGrading = () => request<GradingData>("/lecturer/grading");
+
+export const previewGrading = (settings: GradingSettings) =>
+  request<{ results: GradingResultRow[] }>("/lecturer/grading/preview", {
+    method: "POST",
+    body: settings,
+  });
+
+export const saveGrading = (settings: GradingSettings) =>
+  request<GradingSaveResult>("/lecturer/grading", {
+    method: "PUT",
+    body: settings,
+  });
+
+export const getStudentFeedback = (
+  classId: string | number,
+  studentId: string | number
+) =>
+  request<StudentFeedbackData>(
+    `/lecturer/classes/${classId}/students/${studentId}/feedback`
+  );
+
+export const addStudentFeedback = (
+  classId: string | number,
+  studentId: string | number,
+  feedback: { title: string; body: string }
+) =>
+  request<FeedbackEntry>(
+    `/lecturer/classes/${classId}/students/${studentId}/feedback`,
+    { method: "POST", body: feedback }
+  );
 
 export async function requestPasswordReset(email: string): Promise<void> {
   await apiRequest<Envelope<null>>("/auth/forgot-password", {

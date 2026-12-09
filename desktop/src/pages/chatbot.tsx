@@ -1,4 +1,10 @@
-import { useState, useRef, useEffect, type CSSProperties } from "react";
+import {
+  useState,
+  useRef,
+  useEffect,
+  type CSSProperties,
+  type FormEvent,
+} from "react";
 import { useNavigate } from "react-router-dom";
 import { apiRequest } from "../services/api";
 import { clearSession } from "../services/lecturerApi";
@@ -8,7 +14,12 @@ type Message = {
   id: number;
   text: string;
   sender: "bot" | "user";
+  // Pertanyaan asli yang dikirim ke AI bila berbeda dari teks di gelembung (menu)
+  prompt?: string;
 };
+
+const MAX_LENGTH = 2000;
+const GREETING_ID = 1;
 
 interface ChatbotResponse {
   success: boolean;
@@ -50,20 +61,18 @@ export default function Chatbot() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [loading, setLoading] = useState(false);
 
+  const [input, setInput] = useState("");
+
   const [messages, setMessages] = useState<Message[]>([
     {
-      id: 1,
-      sender: "user",
-      text: "Halo, saya ingin mengetahui perkembangan akademik mahasiswa.",
-    },
-    {
-      id: 2,
+      id: GREETING_ID,
       sender: "bot",
       text: "Halo! Saya NEXA Assistant. Ada yang bisa saya bantu terkait aktivitas akademik kelas?",
     },
   ]);
 
-  const nextId = useRef(3);
+  const nextId = useRef(2);
+  const inputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   // Scroll otomatis ke pesan terbaru
@@ -74,23 +83,38 @@ export default function Chatbot() {
     });
   }, [messages, loading]);
 
-  function addMessage(sender: Message["sender"], text: string) {
-    setMessages((prev) => [...prev, { id: nextId.current++, sender, text }]);
+  function addMessage(
+    sender: Message["sender"],
+    text: string,
+    prompt?: string
+  ) {
+    setMessages((prev) => [
+      ...prev,
+      { id: nextId.current++, sender, text, prompt },
+    ]);
   }
 
-  // Memilih menu chatbot -> kirim ke backend (Groq)
-  const handleMenuClick = async (menu: (typeof chatbotMenus)[number]) => {
+  // Kirim satu pertanyaan ke backend (Groq).
+  // text = yang tampil di gelembung, prompt = yang dikirim ke AI.
+  async function send(text: string, prompt = text) {
     if (loading) return;
 
-    // Tampilkan pertanyaan pengguna, tutup menu
-    addMessage("user", menu.label);
+    // Percakapan sebelumnya (tanpa sapaan awal) agar pertanyaan lanjutan nyambung
+    const history = messages
+      .filter((m) => m.id !== GREETING_ID)
+      .map((m) => ({
+        role: m.sender === "user" ? "user" : "assistant",
+        content: m.prompt ?? m.text,
+      }));
+
+    addMessage("user", text, prompt);
     setMenuOpen(false);
     setLoading(true);
 
     try {
       const result = await apiRequest<ChatbotResponse>("/chatbot/message", {
         method: "POST",
-        body: JSON.stringify({ message: menu.prompt }),
+        body: JSON.stringify({ message: prompt, history }),
       });
 
       addMessage(
@@ -98,10 +122,10 @@ export default function Chatbot() {
         result.data?.reply ?? "Maaf, NEXA AI tidak memberikan jawaban."
       );
     } catch (err) {
-      const text = err instanceof Error ? err.message : "";
+      const errorText = err instanceof Error ? err.message : "";
 
       // Token login habis -> kembali ke halaman login
-      if (/authentication token/i.test(text)) {
+      if (/authentication token/i.test(errorText)) {
         clearSession();
         navigate("/login", { replace: true });
         return;
@@ -111,12 +135,28 @@ export default function Chatbot() {
         "bot",
         err instanceof TypeError
           ? "Tidak dapat terhubung ke server. Pastikan backend sedang berjalan."
-          : text || "NEXA AI sedang mengalami kendala."
+          : errorText || "NEXA AI sedang mengalami kendala."
       );
     } finally {
       setLoading(false);
+      inputRef.current?.focus();
     }
-  };
+  }
+
+  // Memilih menu chatbot
+  const handleMenuClick = (menu: (typeof chatbotMenus)[number]) =>
+    send(menu.label, menu.prompt);
+
+  // Mengirim pesan yang diketik sendiri
+  function handleSubmit(event: FormEvent) {
+    event.preventDefault();
+
+    const text = input.trim();
+    if (!text || loading) return;
+
+    setInput("");
+    void send(text);
+  }
 
   return (
     <div className="chatbot-container">
@@ -178,6 +218,29 @@ export default function Chatbot() {
             </div>
           </div>
         )}
+
+        {/* KOTAK PESAN */}
+        <form className="chatbot-composer" onSubmit={handleSubmit}>
+          <input
+            ref={inputRef}
+            type="text"
+            className="chatbot-input"
+            placeholder="Ketik pesan..."
+            aria-label="Tulis pesan untuk NEXA"
+            value={input}
+            maxLength={MAX_LENGTH}
+            disabled={loading}
+            autoComplete="off"
+            onChange={(event) => setInput(event.target.value)}
+          />
+          <button
+            type="submit"
+            className="chatbot-send-button"
+            disabled={loading || !input.trim()}
+          >
+            Kirim
+          </button>
+        </form>
 
         {/* TOMBOL MENU */}
         <button
