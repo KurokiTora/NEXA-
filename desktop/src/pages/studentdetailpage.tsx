@@ -3,6 +3,7 @@ import Card from "../component/card";
 import PageState from "../component/PageState";
 import { useApiData } from "../hooks/useApiData";
 import { getStudentDetail } from "../services/lecturerApi";
+import "../style/forms.css";
 
 export default function StudentDetailPage() {
   const { classId = "", studentId = "" } = useParams();
@@ -47,6 +48,16 @@ export default function StudentDetailPage() {
           <h1>{student?.fullName ?? "Student"}</h1>
           <p>{student ? `NIM: ${student.studentNumber}` : ""}</p>
         </div>
+
+        <button
+          type="button"
+          className="nx-btn nx-btn-primary"
+          onClick={() =>
+            navigate(`/classes/${classId}/students/${studentId}/feedback`)
+          }
+        >
+          Give Feedback
+        </button>
       </div>
 
       <PageState loading={loading} error={error} onRetry={reload} className="" />
