@@ -1,6 +1,7 @@
+import { API_BASE } from "../lib/api";
 
-
-const API_BASE_URL = "http://localhost:3000/api";
+// Uses VITE_API_BASE_URL (see .env) and falls back to http://localhost:3000.
+const API_BASE_URL = `${API_BASE}/api`;
 
 export async function apiRequest<T>(
   endpoint: string,

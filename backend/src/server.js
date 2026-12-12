@@ -6,6 +6,7 @@ import sequelize from './config/database.js';
 import apiRoutes from './routes/index.js';
 import mobileAuthRoutes from './routes/mobileauthroutes.js';
 import mobileStudentRoutes from './routes/mobilestudentroutes.js';
+import chatbotRoutes from './routes/chatbotRoutes.js';
 import { getDataVersion } from './services/realtime.js';
 import { attachRealtime } from './services/realtimeserver.js';
 import { startScheduleWatcher } from './services/schedulewatcher.js';
@@ -28,6 +29,9 @@ app.use('/api', apiRoutes);
 // Flutter (student) app: /auth/login, /auth/refresh, /student/me, /student/courses
 app.use('/auth', mobileAuthRoutes);
 app.use('/student', mobileStudentRoutes);
+
+// Flutter (student) app chatbot: POST /chatbot/message (same router as /api/chatbot)
+app.use('/chatbot', chatbotRoutes);
 
 // Handle unknown routes
 app.use((req, res) => {

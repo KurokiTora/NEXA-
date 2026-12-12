@@ -80,7 +80,7 @@ export async function generateChatbotReply(
                                   role: 'system',
                                   content:
                                       'DATA AKADEMIK VALID DARI DATABASE NEXA ' +
-                                      '(milik dosen yang sedang bertanya). Jawab ' +
+                                      '(milik pengguna yang sedang bertanya). Jawab ' +
                                       'pertanyaan akademik hanya berdasarkan data ' +
                                       'ini dan sebutkan angkanya. Jika angka yang ' +
                                       'ditanyakan tidak ada di sini, katakan data ' +

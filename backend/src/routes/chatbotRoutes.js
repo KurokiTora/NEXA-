@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { authenticate } from '../middleware/authenticate.js';
 import { generateChatbotReply } from '../services/chatbotService.js';
 import { buildLecturerChatContext } from '../services/chatbotLecturerService.js';
+import { buildStudentChatContext } from '../services/chatbotStudentService.js';
 
 const router = Router();
 
@@ -54,15 +55,18 @@ router.post('/message', authenticate, async (req, res) => {
         }
 
         // Dosen: sertakan data kelasnya (nilai, kehadiran, tugas) dari database.
+        // Mahasiswa: sertakan data akademiknya sendiri (nilai, kehadiran, jadwal).
         // Jika gagal diambil, chatbot tetap menjawab tanpa data tersebut.
         let context = null;
 
-        if (req.user.role === 'lecturer') {
-            try {
+        try {
+            if (req.user.role === 'lecturer') {
                 context = await buildLecturerChatContext(req.user.id);
-            } catch (error) {
-                console.error('Chatbot context error:', error.message);
+            } else if (req.user.role === 'student') {
+                context = await buildStudentChatContext(req.user.id);
             }
+        } catch (error) {
+            console.error('Chatbot context error:', error.message);
         }
 
         // Kirim pesan ke Groq melalui chatbot service
